@@ -39,17 +39,16 @@
       inset: 0;
       width: 100%;
       height: 100%;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+      overflow: hidden;
       background: #000000;
     }
     #stage {
+      position: absolute;
+      inset: 0;
       display: block;
+      width: 100%;
+      height: 100%;
       background: #000000;
-      max-width: 100%;
-      max-height: 100%;
     }
     #greeting {
       position: absolute;
@@ -229,7 +228,7 @@
       document.head.appendChild(ytScript);
 
       function init() {
-        const GLOW_INTENSITY = 1.80;
+        const GLOW_INTENSITY = 2.05;
 
         // 페이지 진입 3초 후 음악 재생 시도
         setTimeout(() => {
@@ -363,6 +362,20 @@
         const bloom4Ctx = bloom4.getContext('2d', { alpha: false });
         bloom4Ctx.imageSmoothingEnabled = true;
         bloom4Ctx.imageSmoothingQuality = 'high';
+
+        // 화면 전체로 넓게 퍼지는 초광역 블룸 레이어 추가
+        const bloom5 = document.createElement('canvas');
+        bloom5.width  = Math.max(1, BUF_W >> 6);
+        bloom5.height = Math.max(1, BUF_H >> 6);
+        const bloom5Ctx = bloom5.getContext('2d', { alpha: false });
+        bloom5Ctx.imageSmoothingEnabled = true;
+        bloom5Ctx.imageSmoothingQuality = 'high';
+
+        // 꽃다발이 화면 중앙에 그려질 영역 (픽셀 기준)
+        let drawX = 0;
+        let drawY = 0;
+        let drawW = BUF_W;
+        let drawH = BUF_H;
 
         const zBuf    = new Float32Array(NSUB);
         const nxBuf   = new Float32Array(NSUB);
@@ -1039,27 +1052,27 @@
           stageWrap.style.width  = viewW + 'px';
           stageWrap.style.height = viewH + 'px';
 
-          const style = window.getComputedStyle(stageWrap);
-          const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
-          const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+          // 캔버스를 화면 전체에 꽉 채워서 글로우가 사방 끝까지 잘리지 않고 퍼지도록 설정
+          mainCanvas.width  = Math.max(1, Math.floor(viewW * dpr));
+          mainCanvas.height = Math.max(1, Math.floor(viewH * dpr));
+          mainCanvas.style.width  = viewW + 'px';
+          mainCanvas.style.height = viewH + 'px';
+          mainCtx.imageSmoothingEnabled = true;
+          mainCtx.imageSmoothingQuality = 'high';
 
-          const availW = Math.max(100, viewW - padX);
-          const availH = Math.max(100, viewH - padY);
-
+          // 꽃다발 본체는 기존 비율대로 중앙에 배치
           const aspect = BUF_W / BUF_H;
-          let cssH = availH * 0.96;
+          let cssH = viewH * 0.96;
           let cssW = cssH * aspect;
-          if (cssW > availW * 0.96) {
-            cssW = availW * 0.96;
+          if (cssW > viewW * 0.96) {
+            cssW = viewW * 0.96;
             cssH = cssW / aspect;
           }
 
-          mainCanvas.width  = Math.max(1, Math.floor(cssW * dpr));
-          mainCanvas.height = Math.max(1, Math.floor(cssH * dpr));
-          mainCanvas.style.width  = Math.floor(cssW) + 'px';
-          mainCanvas.style.height = Math.floor(cssH) + 'px';
-          mainCtx.imageSmoothingEnabled = true;
-          mainCtx.imageSmoothingQuality = 'high';
+          drawW = cssW * dpr;
+          drawH = cssH * dpr;
+          drawX = (mainCanvas.width  - drawW) * 0.5;
+          drawY = (mainCanvas.height - drawH) * 0.5;
         }
 
         function renderFrame(t, totalT) {
@@ -1375,6 +1388,7 @@
           bloom2Ctx.drawImage(bloom1, 0, 0, bloom2.width, bloom2.height);
           bloom3Ctx.drawImage(bloom2, 0, 0, bloom3.width, bloom3.height);
           bloom4Ctx.drawImage(bloom3, 0, 0, bloom4.width, bloom4.height);
+          bloom5Ctx.drawImage(bloom4, 0, 0, bloom5.width, bloom5.height);
 
           const pw = mainCanvas.width;
           const ph = mainCanvas.height;
@@ -1385,32 +1399,59 @@
           mainCtx.fillRect(0, 0, pw, ph);
 
           const bloomCurve = globalBloom * globalBloom * (3 - 2 * globalBloom);
-          const gScale = GLOW_INTENSITY * lerp(0.08, 0.58, bloomCurve);
+          const gScale = GLOW_INTENSITY * lerp(0.10, 0.58, bloomCurve);
 
-          const padX = pw * 0.045;
-          const padY = ph * 0.025;
+          // 1. 화면 구석까지 꽉 차는 넓은 방사형 앰비언트 글로우
+          const glowCx = drawX + drawW * 0.50;
+          const glowCy = drawY + drawH * 0.44;
+          const glowRad = Math.hypot(pw, ph) * 0.72;
+          const ambGrad = mainCtx.createRadialGradient(glowCx, glowCy, 0, glowCx, glowCy, glowRad);
+          ambGrad.addColorStop(0.00, `rgba(255, 214, 140, ${(0.28 * gScale).toFixed(3)})`);
+          ambGrad.addColorStop(0.32, `rgba(255, 186, 102, ${(0.18 * gScale).toFixed(3)})`);
+          ambGrad.addColorStop(0.68, `rgba(210, 130, 56, ${(0.09 * gScale).toFixed(3)})`);
+          ambGrad.addColorStop(1.00, `rgba(120, 66, 24, ${(0.035 * gScale).toFixed(3)})`);
 
           mainCtx.globalCompositeOperation = 'lighter';
+          mainCtx.globalAlpha = 1.0;
+          mainCtx.fillStyle = ambGrad;
+          mainCtx.fillRect(0, 0, pw, ph);
 
-          mainCtx.globalAlpha = 0.50 * gScale;
-          mainCtx.drawImage(bloom1, 0, 0, pw, ph);
+          // 2. 화면 전체로 넓게 퍼지는 5단계 블룸 레이어
+          const pad2X = drawW * 0.06, pad2Y = drawH * 0.04;
+          const pad3X = drawW * 0.22, pad3Y = drawH * 0.16;
+          const pad4X = drawW * 0.52, pad4Y = drawH * 0.36;
 
-          mainCtx.globalAlpha = 0.58 * gScale;
-          mainCtx.drawImage(bloom2, 0, 0, pw, ph);
+          // 초광역 배경 블룸 (화면 전체를 덮도록 확장)
+          mainCtx.globalAlpha = Math.min(1, 0.48 * gScale);
+          mainCtx.drawImage(bloom5, -pw * 0.14, -ph * 0.14, pw * 1.28, ph * 1.28);
 
-          mainCtx.globalAlpha = 0.54 * gScale;
-          mainCtx.drawImage(bloom3, -padX * 0.5, -padY * 0.5, pw + padX, ph + padY);
+          // 넓은 주변 블룸
+          mainCtx.globalAlpha = Math.min(1, 0.50 * gScale);
+          mainCtx.drawImage(bloom4, drawX - pad4X, drawY - pad4Y, drawW + pad4X * 2, drawH + pad4Y * 2);
 
-          mainCtx.globalAlpha = 0.46 * gScale;
-          mainCtx.drawImage(bloom4, -padX, -padY, pw + padX * 2, ph + padY * 2);
+          // 중간 확산 블룸
+          mainCtx.globalAlpha = Math.min(1, 0.52 * gScale);
+          mainCtx.drawImage(bloom3, drawX - pad3X, drawY - pad3Y, drawW + pad3X * 2, drawH + pad3Y * 2);
 
+          // 근접 블룸
+          mainCtx.globalAlpha = Math.min(1, 0.52 * gScale);
+          mainCtx.drawImage(bloom2, drawX - pad2X, drawY - pad2Y, drawW + pad2X * 2, drawH + pad2Y * 2);
+
+          mainCtx.globalAlpha = Math.min(1, 0.44 * gScale);
+          mainCtx.drawImage(bloom1, drawX, drawY, drawW, drawH);
+
+          // 3. 선명한 ASCII 꽃다발 본체
           mainCtx.globalCompositeOperation = 'source-over';
           mainCtx.globalAlpha = 1.0;
-          mainCtx.drawImage(asciiCanvas, 0, 0, pw, ph);
+          mainCtx.drawImage(asciiCanvas, drawX, drawY, drawW, drawH);
 
+          // 4. 꽃다발 위로 자연스럽게 감싸는 오버레이 글로우
           mainCtx.globalCompositeOperation = 'lighter';
-          mainCtx.globalAlpha = 0.32 * gScale;
-          mainCtx.drawImage(bloom2, 0, 0, pw, ph);
+          mainCtx.globalAlpha = Math.min(1, 0.28 * gScale);
+          mainCtx.drawImage(bloom2, drawX, drawY, drawW, drawH);
+
+          mainCtx.globalAlpha = Math.min(1, 0.16 * gScale);
+          mainCtx.drawImage(bloom4, drawX - pad3X, drawY - pad3Y, drawW + pad3X * 2, drawH + pad3Y * 2);
 
           mainCtx.globalCompositeOperation = 'source-over';
           mainCtx.globalAlpha = 1.0;
