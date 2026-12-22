@@ -228,8 +228,6 @@
       document.head.appendChild(ytScript);
 
       function init() {
-        const GLOW_INTENSITY = 1.80;
-
         // 페이지 진입 3초 후 음악 재생 시도
         setTimeout(() => {
           threeSecPassed = true;
@@ -327,43 +325,7 @@
         asciiCtx.textAlign = 'center';
         asciiCtx.textBaseline = 'middle';
 
-        const brightCanvas = document.createElement('canvas');
-        brightCanvas.width  = BUF_W;
-        brightCanvas.height = BUF_H;
-        const brightCtx = brightCanvas.getContext('2d', { alpha: false });
-        brightCtx.font = fontStr;
-        brightCtx.textAlign = 'center';
-        brightCtx.textBaseline = 'middle';
-
-        const bloom1 = document.createElement('canvas');
-        bloom1.width  = Math.max(1, BUF_W >> 2);
-        bloom1.height = Math.max(1, BUF_H >> 2);
-        const bloom1Ctx = bloom1.getContext('2d', { alpha: false });
-        bloom1Ctx.imageSmoothingEnabled = true;
-        bloom1Ctx.imageSmoothingQuality = 'high';
-
-        const bloom2 = document.createElement('canvas');
-        bloom2.width  = Math.max(1, BUF_W >> 3);
-        bloom2.height = Math.max(1, BUF_H >> 3);
-        const bloom2Ctx = bloom2.getContext('2d', { alpha: false });
-        bloom2Ctx.imageSmoothingEnabled = true;
-        bloom2Ctx.imageSmoothingQuality = 'high';
-
-        const bloom3 = document.createElement('canvas');
-        bloom3.width  = Math.max(1, BUF_W >> 4);
-        bloom3.height = Math.max(1, BUF_H >> 4);
-        const bloom3Ctx = bloom3.getContext('2d', { alpha: false });
-        bloom3Ctx.imageSmoothingEnabled = true;
-        bloom3Ctx.imageSmoothingQuality = 'high';
-
-        const bloom4 = document.createElement('canvas');
-        bloom4.width  = Math.max(1, BUF_W >> 5);
-        bloom4.height = Math.max(1, BUF_H >> 5);
-        const bloom4Ctx = bloom4.getContext('2d', { alpha: false });
-        bloom4Ctx.imageSmoothingEnabled = true;
-        bloom4Ctx.imageSmoothingQuality = 'high';
-
-        // 알갱이 주변 은은한 글로우 스프라이트 (전체 화면 렌더링용)
+        // 떠다니는 알갱이 전용 은은한 빛 번짐 스프라이트
         const moteHalo = document.createElement('canvas');
         moteHalo.width = 32;
         moteHalo.height = 32;
@@ -1237,8 +1199,6 @@
           }
 
           asciiCtx.clearRect(0, 0, BUF_W, BUF_H);
-          brightCtx.fillStyle = '#000000';
-          brightCtx.fillRect(0, 0, BUF_W, BUF_H);
 
           const lightAngle = isIntro ? lerp(-0.85, 0.35, t / 4.0) : (0.35 + loopNorm * Math.PI * 2);
           const lx = Math.sin(lightAngle) * 0.68;
@@ -1263,8 +1223,7 @@
           const hInv = 1.0 / (Math.hypot(hx, hy, hz) || 1.0);
           const nhx = hx * hInv, nhy = hy * hInv, nhz = hz * hInv;
 
-          let lastAsciiKey  = -1;
-          let lastBrightKey = -1;
+          let lastAsciiKey = -1;
 
           for (let y = 0; y < ROWS; y++) {
             const rowOff = y * COLS;
@@ -1331,16 +1290,15 @@
               const specPow = (mat === 5) ? 18 : 11;
               const spec = Math.pow(ndoth, specPow) * gloss * shadow;
 
-              const glow = glowBuf[bIdx];
               const diffTerm = ndotl * shadow * 0.94 + sss;
 
               const cr = rBuf[bIdx] * INV_255;
               const cg = gBuf[bIdx] * INV_255;
               const cb = bBuf[bIdx] * INV_255;
 
-              const litR = clamp01((cr * (ambR + diffTerm * sunR + fillW * FILL_R + glow * 0.90) + spec * SPEC_R) * ao * edgeBoost);
-              const litG = clamp01((cg * (ambG + diffTerm * sunG + fillW * FILL_G + glow * 0.72) + spec * SPEC_G) * ao * edgeBoost);
-              const litB = clamp01((cb * (ambB + diffTerm * sunB + fillW * FILL_B + glow * 0.40) + spec * SPEC_B) * ao * edgeBoost);
+              const litR = clamp01((cr * (ambR + diffTerm * sunR + fillW * FILL_R) + spec * SPEC_R) * ao * edgeBoost);
+              const litG = clamp01((cg * (ambG + diffTerm * sunG + fillW * FILL_G) + spec * SPEC_G) * ao * edgeBoost);
+              const litB = clamp01((cb * (ambB + diffTerm * sunB + fillW * FILL_B) + spec * SPEC_B) * ao * edgeBoost);
 
               const qr = quant6(litR);
               const qg = quant6(litG);
@@ -1362,27 +1320,8 @@
 
               const px = x * CELL_W + CELL_W * 0.5;
               asciiCtx.fillText(ch, px, py);
-
-              const luma = 0.299 * litR + 0.587 * litG + 0.114 * litB + glow * 0.24;
-              if (luma > 0.48) {
-                const knee = smoothstep(0.48, 0.92, luma);
-                const br = quant6(litR * knee * 1.00);
-                const bg = quant6(litG * knee * 0.86);
-                const bb = quant6(litB * knee * 0.64);
-                const bKey = (br << 16) | (bg << 8) | bb;
-                if (bKey !== lastBrightKey) {
-                  brightCtx.fillStyle = getRgbStr(br, bg, bb);
-                  lastBrightKey = bKey;
-                }
-                brightCtx.fillText(ch, px, py);
-              }
             }
           }
-
-          bloom1Ctx.drawImage(brightCanvas, 0, 0, bloom1.width, bloom1.height);
-          bloom2Ctx.drawImage(bloom1, 0, 0, bloom2.width, bloom2.height);
-          bloom3Ctx.drawImage(bloom2, 0, 0, bloom3.width, bloom3.height);
-          bloom4Ctx.drawImage(bloom3, 0, 0, bloom4.width, bloom4.height);
 
           const pw = mainCanvas.width;
           const ph = mainCanvas.height;
@@ -1392,36 +1331,11 @@
           mainCtx.fillStyle = '#000000';
           mainCtx.fillRect(0, 0, pw, ph);
 
-          const bloomCurve = globalBloom * globalBloom * (3 - 2 * globalBloom);
-          const gScale = GLOW_INTENSITY * lerp(0.08, 0.58, bloomCurve);
-
-          const padX = drawW * 0.045;
-          const padY = drawH * 0.025;
-
-          // 꽃다발 원래 글로우 유지
-          mainCtx.globalCompositeOperation = 'lighter';
-
-          mainCtx.globalAlpha = 0.50 * gScale;
-          mainCtx.drawImage(bloom1, drawX, drawY, drawW, drawH);
-
-          mainCtx.globalAlpha = 0.58 * gScale;
-          mainCtx.drawImage(bloom2, drawX, drawY, drawW, drawH);
-
-          mainCtx.globalAlpha = 0.54 * gScale;
-          mainCtx.drawImage(bloom3, drawX - padX * 0.5, drawY - padY * 0.5, drawW + padX, drawH + padY);
-
-          mainCtx.globalAlpha = 0.46 * gScale;
-          mainCtx.drawImage(bloom4, drawX - padX, drawY - padY, drawW + padX * 2, drawH + padY * 2);
-
-          mainCtx.globalCompositeOperation = 'source-over';
-          mainCtx.globalAlpha = 1.0;
+          // 꽃다발 본체만 깔끔하게 렌더링 (블룸/빛 번짐 제거)
           mainCtx.drawImage(asciiCanvas, drawX, drawY, drawW, drawH);
 
+          // 화면 전체에 넓게 퍼지는 빛 알갱이 (MOTES)
           mainCtx.globalCompositeOperation = 'lighter';
-          mainCtx.globalAlpha = 0.32 * gScale;
-          mainCtx.drawImage(bloom2, drawX, drawY, drawW, drawH);
-
-          // 화면 전체에 꽉 차게 퍼지는 빛 알갱이 (MOTES)
           const moteBloom = lerp(0.22, 1.0, globalBloom);
           const baseDotFont = Math.max(8, Math.round((drawH / BUF_H) * (CELL_H + 1)));
           mainCtx.font = `700 ${baseDotFont}px "JetBrains Mono", Consolas, "Courier New", monospace`;
