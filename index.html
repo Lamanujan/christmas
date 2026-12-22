@@ -2,7 +2,11 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#000000" />
   <title>ToYou</title>
   <meta property="og:title" content="ToYou" />
   <meta property="og:type" content="website" />
@@ -15,36 +19,42 @@
       box-sizing: border-box;
       margin: 0;
       padding: 0;
+      -webkit-tap-highlight-color: transparent;
     }
     html, body {
+      position: fixed;
+      inset: 0;
       width: 100%;
       height: 100%;
+      height: 100dvh;
       overflow: hidden;
+      overscroll-behavior: none;
       background: #000000;
-      display: flex;
-      align-items: center;
-      justify-content: center;
       user-select: none;
       -webkit-user-select: none;
       touch-action: none;
     }
     #stage-wrap {
-      position: relative;
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
       display: flex;
       align-items: center;
       justify-content: center;
-      width: 100vw;
-      height: 100vh;
+      padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
       background: #000000;
     }
     #stage {
       display: block;
       background: #000000;
+      max-width: 100%;
+      max-height: 100%;
     }
     #greeting {
       position: absolute;
       left: 50%;
-      bottom: clamp(14px, 3.6vh, 42px);
+      bottom: calc(env(safe-area-inset-bottom, 0px) + clamp(14px, 3.2dvh, 42px));
       transform: translateX(-50%);
       pointer-events: none;
       text-align: center;
@@ -58,7 +68,7 @@
       font-family: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
       font-style: italic;
       font-weight: 500;
-      font-size: clamp(26px, 4.2vh, 48px);
+      font-size: clamp(22px, min(7vw, 4.4dvh), 52px);
       letter-spacing: 0.06em;
       line-height: 1.15;
       background: linear-gradient(120deg, #fff6e0 0%, #e6b37e 50%, #ffdfa8 100%);
@@ -66,6 +76,53 @@
       background-clip: text;
       color: transparent;
       text-shadow: 0 0 18px rgba(255, 218, 160, 0.32);
+    }
+    #fs-btn {
+      position: absolute;
+      top: calc(env(safe-area-inset-top, 0px) + 12px);
+      right: calc(env(safe-area-inset-right, 0px) + 12px);
+      width: 36px;
+      height: 36px;
+      border: 1px solid rgba(255, 224, 168, 0.22);
+      border-radius: 50%;
+      background: rgba(0, 0, 0, 0.35);
+      color: rgba(255, 224, 168, 0.65);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      z-index: 20;
+      opacity: 0.55;
+      transition: opacity 0.35s ease;
+      backdrop-filter: blur(4px);
+      -webkit-backdrop-filter: blur(4px);
+    }
+    #fs-btn:hover {
+      opacity: 0.95;
+    }
+    #fs-btn.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    #fs-btn svg {
+      width: 16px;
+      height: 16px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    #yt-audio-wrap {
+      position: fixed;
+      right: 0;
+      bottom: 0;
+      width: 200px;
+      height: 200px;
+      opacity: 0.001;
+      pointer-events: none;
+      overflow: hidden;
+      z-index: -1;
     }
   </style>
 </head>
@@ -75,18 +132,180 @@
     <div id="greeting" aria-label="Merry Christmas">
       <span class="greeting-text">Merry Christmas</span>
     </div>
+    <button id="fs-btn" type="button" aria-label="전체 화면">
+      <svg viewBox="0 0 24 24">
+        <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>
+      </svg>
+    </button>
+  </div>
+  <div id="yt-audio-wrap" aria-hidden="true">
+    <div id="yt-player"></div>
   </div>
 
   <script>
     (function () {
       'use strict';
 
+      // 유튜브 오디오 3초 후 1회 재생 제어
+      let ytPlayer = null;
+      let ytReady = false;
+      let ytStarted = false;
+      let ytEnded = false;
+      let threeSecPassed = false;
+      let userUnlocked = false;
+
+      function tryPlayMusicOnce() {
+        if (!ytReady || !ytPlayer || ytStarted || ytEnded) return;
+        try {
+          ytPlayer.seekTo(0, true);
+          ytPlayer.unMute();
+          ytPlayer.setVolume(100);
+          ytPlayer.playVideo();
+        } catch (_) {}
+      }
+
+      // 사용자가 화면을 한 번이라도 터치/클릭하면 오디오 잠금 해제
+      function unlockAudio() {
+        if (ytEnded) return;
+        userUnlocked = true;
+        if (!ytReady || !ytPlayer) return;
+
+        if (threeSecPassed) {
+          if (!ytStarted) tryPlayMusicOnce();
+        } else {
+          // 3초 전 클릭 시 음소거 상태로 잠금만 미리 해제
+          try {
+            ytPlayer.mute();
+            ytPlayer.playVideo();
+          } catch (_) {}
+        }
+      }
+
+      window.onYouTubeIframeAPIReady = function () {
+        const playerVars = {
+          autoplay: 0,
+          controls: 0,
+          disablekb: 1,
+          fs: 0,
+          loop: 0,
+          modestbranding: 1,
+          playsinline: 1,
+          rel: 0
+        };
+        if (location.protocol === 'http:' || location.protocol === 'https:') {
+          playerVars.origin = location.origin;
+        }
+
+        ytPlayer = new YT.Player('yt-player', {
+          width: '200',
+          height: '200',
+          videoId: 'cwL4nSb9am8',
+          playerVars,
+          events: {
+            onReady: function () {
+              ytReady = true;
+              if (threeSecPassed) {
+                tryPlayMusicOnce();
+              } else if (userUnlocked) {
+                try {
+                  ytPlayer.mute();
+                  ytPlayer.playVideo();
+                } catch (_) {}
+              }
+            },
+            onStateChange: function (e) {
+              if (e.data === YT.PlayerState.PLAYING && threeSecPassed) {
+                ytStarted = true;
+              } else if (e.data === YT.PlayerState.ENDED) {
+                ytEnded = true;
+              }
+            }
+          }
+        });
+      };
+
+      const ytScript = document.createElement('script');
+      ytScript.src = 'https://www.youtube.com/iframe_api';
+      document.head.appendChild(ytScript);
+
       function init() {
         const GLOW_INTENSITY = 1.80;
 
+        // 페이지 진입 3초 후 음악 재생 시도
+        setTimeout(() => {
+          threeSecPassed = true;
+          tryPlayMusicOnce();
+        }, 3000);
+
+        const stageWrap  = document.getElementById('stage-wrap');
         const mainCanvas = document.getElementById('stage');
         const mainCtx    = mainCanvas.getContext('2d', { alpha: false });
         const greetingEl = document.getElementById('greeting');
+        const fsBtn      = document.getElementById('fs-btn');
+
+        const docEl = document.documentElement;
+        const reqFs = docEl.requestFullscreen || docEl.webkitRequestFullscreen || docEl.msRequestFullscreen;
+        const exitFs = document.exitFullscreen || docEl.webkitExitFullscreen || docEl.msExitFullscreen;
+
+        function isFullscreen() {
+          return !!(document.fullscreenElement || document.webkitFullscreenElement || document.msFullscreenElement);
+        }
+
+        function enterFullscreen() {
+          if (!reqFs || isFullscreen()) return;
+          try {
+            const res = reqFs.call(docEl, { navigationUI: 'hide' });
+            if (res && typeof res.catch === 'function') res.catch(() => {});
+          } catch (_) {}
+        }
+
+        function exitFullscreen() {
+          if (!exitFs || !isFullscreen()) return;
+          try {
+            const res = exitFs.call(document);
+            if (res && typeof res.catch === 'function') res.catch(() => {});
+          } catch (_) {}
+        }
+
+        function updateFsButton() {
+          const standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+          fsBtn.classList.toggle('hidden', !reqFs || isFullscreen() || standalone);
+        }
+
+        let lastTapTime = 0;
+
+        fsBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          unlockAudio();
+          enterFullscreen();
+        });
+
+        stageWrap.addEventListener('click', () => {
+          unlockAudio();
+
+          if (!reqFs) return;
+          const now = Date.now();
+          if (!isFullscreen()) {
+            enterFullscreen();
+            lastTapTime = 0;
+          } else if (now - lastTapTime < 320) {
+            exitFullscreen();
+            lastTapTime = 0;
+          } else {
+            lastTapTime = now;
+          }
+        });
+
+        if (reqFs) {
+          const onFsChange = () => {
+            lastTapTime = 0;
+            updateFsButton();
+            resize();
+          };
+          document.addEventListener('fullscreenchange', onFsChange);
+          document.addEventListener('webkitfullscreenchange', onFsChange);
+        }
+        updateFsButton();
 
         const COLS   = 116;
         const ROWS   = 162;
@@ -99,30 +318,51 @@
         const BUF_W  = COLS * CELL_W;
         const BUF_H  = ROWS * CELL_H;
 
+        const fontStr = `700 ${CELL_H + 1}px "JetBrains Mono", Consolas, "Courier New", monospace`;
+
         const asciiCanvas = document.createElement('canvas');
         asciiCanvas.width  = BUF_W;
         asciiCanvas.height = BUF_H;
         const asciiCtx = asciiCanvas.getContext('2d', { alpha: true });
+        asciiCtx.font = fontStr;
+        asciiCtx.textAlign = 'center';
+        asciiCtx.textBaseline = 'middle';
 
         const brightCanvas = document.createElement('canvas');
         brightCanvas.width  = BUF_W;
         brightCanvas.height = BUF_H;
         const brightCtx = brightCanvas.getContext('2d', { alpha: false });
+        brightCtx.font = fontStr;
+        brightCtx.textAlign = 'center';
+        brightCtx.textBaseline = 'middle';
 
         const bloom1 = document.createElement('canvas');
         bloom1.width  = Math.max(1, BUF_W >> 2);
         bloom1.height = Math.max(1, BUF_H >> 2);
         const bloom1Ctx = bloom1.getContext('2d', { alpha: false });
+        bloom1Ctx.imageSmoothingEnabled = true;
+        bloom1Ctx.imageSmoothingQuality = 'high';
 
         const bloom2 = document.createElement('canvas');
         bloom2.width  = Math.max(1, BUF_W >> 3);
         bloom2.height = Math.max(1, BUF_H >> 3);
         const bloom2Ctx = bloom2.getContext('2d', { alpha: false });
+        bloom2Ctx.imageSmoothingEnabled = true;
+        bloom2Ctx.imageSmoothingQuality = 'high';
 
         const bloom3 = document.createElement('canvas');
         bloom3.width  = Math.max(1, BUF_W >> 4);
         bloom3.height = Math.max(1, BUF_H >> 4);
         const bloom3Ctx = bloom3.getContext('2d', { alpha: false });
+        bloom3Ctx.imageSmoothingEnabled = true;
+        bloom3Ctx.imageSmoothingQuality = 'high';
+
+        const bloom4 = document.createElement('canvas');
+        bloom4.width  = Math.max(1, BUF_W >> 5);
+        bloom4.height = Math.max(1, BUF_H >> 5);
+        const bloom4Ctx = bloom4.getContext('2d', { alpha: false });
+        bloom4Ctx.imageSmoothingEnabled = true;
+        bloom4Ctx.imageSmoothingQuality = 'high';
 
         const zBuf    = new Float32Array(NSUB);
         const nxBuf   = new Float32Array(NSUB);
@@ -138,18 +378,11 @@
 
         const NCELLS     = COLS * ROWS;
         const cellZ      = new Float32Array(NCELLS);
+        const cellBest   = new Int32Array(NCELLS);
         const cellMat    = new Uint8Array(NCELLS);
         const cellId     = new Int16Array(NCELLS);
         const cellCov    = new Uint8Array(NCELLS);
-        const cellNx     = new Float32Array(NCELLS);
-        const cellNy     = new Float32Array(NCELLS);
-        const cellNz     = new Float32Array(NCELLS);
-        const cellR      = new Float32Array(NCELLS);
-        const cellG      = new Float32Array(NCELLS);
-        const cellB      = new Float32Array(NCELLS);
-        const cellAo     = new Float32Array(NCELLS);
-        const cellGlow   = new Float32Array(NCELLS);
-        const cellCrease = new Float32Array(NCELLS);
+        const cellCrease = new Uint8Array(NCELLS);
 
         const colorCache = new Map();
         function getRgbStr(qr, qg, qb) {
@@ -174,6 +407,7 @@
         const SPEC_R = 255 / 255, SPEC_G = 242 / 255, SPEC_B = 216 / 255;
 
         const EDGE_LIGHT = 1.12;
+        const INV_255    = 1 / 255;
 
         const MAT_STRINGS = [
           ' ',
@@ -580,7 +814,7 @@
           }
         }
 
-        function drawFillerBlossom(fb, unfurl, duskGlow, id) {
+        function drawFillerBlossom(fb, unfurl, bloomGlow, id) {
           const rad = fb.r * lerp(0.5, 1.0, unfurl);
           for (let i = 0; i < 8; i++) {
             const a = (i / 8) * Math.PI * 2;
@@ -588,13 +822,13 @@
             const wy = fb.y + Math.sin(a) * rad;
             projectSub(wx, wy, fb.z, tmpP);
             safeNormal(Math.cos(a) * 0.3, Math.sin(a) * 0.3, 0.9, tmpN);
-            plotSubDisk(tmpP[0], tmpP[1], tmpP[2], tmpN[0], tmpN[1], tmpN[2], 250, 242, 224, 0.95, 0.14 + duskGlow * 0.25, 1, id, 1.5);
+            plotSubDisk(tmpP[0], tmpP[1], tmpP[2], tmpN[0], tmpN[1], tmpN[2], 250, 242, 224, 0.95, 0.04 + bloomGlow * 0.34, 1, id, 1.5);
           }
           projectSub(fb.x, fb.y, fb.z + 4, tmpP);
-          plotSubDisk(tmpP[0], tmpP[1], tmpP[2], 0, 0, 1, 248, 178, 36, 1.0, 0.30 + duskGlow * 0.35, 2, id + 1, 1.6);
+          plotSubDisk(tmpP[0], tmpP[1], tmpP[2], 0, 0, 1, 248, 178, 36, 1.0, 0.08 + bloomGlow * 0.56, 2, id + 1, 1.6);
         }
 
-        function drawDaisy(f, openAmount, duskGlow, introBudGlow, swayX, swayY, flowerIdx) {
+        function drawDaisy(f, openAmount, bloomFactor, swayX, swayY, flowerIdx) {
           const cx = f.x + swayX;
           const cy = f.y + swayY;
           const cz = f.z;
@@ -640,7 +874,7 @@
                 const sny = N[1] * cosA - dy * sinA;
                 const snz = N[2] * cosA - dz * sinA;
 
-                const gl = duskGlow * (0.28 + 0.42 * (1 - u)) + introBudGlow * (0.36 + 0.28 * (1 - u)) + 0.05 * (1 - u);
+                const gl = (0.03 + bloomFactor * 0.62) * (0.45 + 0.55 * (1 - u));
 
                 for (let k = 0; k < 3; k++) {
                   const v = k - 1;
@@ -724,7 +958,7 @@
             projectSub(wx, wy, wz, tmpP);
             safeNormal(wnx, wny, wnz, tmpN);
 
-            const gl = 0.24 + duskGlow * 0.60 + introBudGlow * 0.44 + fl.rNorm * 0.14;
+            const gl = 0.06 + bloomFactor * (0.74 + fl.rNorm * 0.14);
             plotSubDisk(tmpP[0], tmpP[1], tmpP[2], tmpN[0], tmpN[1], tmpN[2], fl.r, fl.g, fl.b, 1.0, gl, 2, discId, 1.15);
           }
         }
@@ -797,15 +1031,26 @@
         }
 
         function resize() {
-          const viewW = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0, 360);
-          const viewH = Math.max(window.innerHeight || 0, document.documentElement.clientHeight || 0, 480);
+          const vv = window.visualViewport;
+          const viewW = Math.max(vv ? vv.width : (window.innerWidth || document.documentElement.clientWidth || 360), 280);
+          const viewH = Math.max(vv ? vv.height : (window.innerHeight || document.documentElement.clientHeight || 480), 320);
           const dpr   = Math.min(window.devicePixelRatio || 1, 2);
 
+          stageWrap.style.width  = viewW + 'px';
+          stageWrap.style.height = viewH + 'px';
+
+          const style = window.getComputedStyle(stageWrap);
+          const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+          const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+
+          const availW = Math.max(100, viewW - padX);
+          const availH = Math.max(100, viewH - padY);
+
           const aspect = BUF_W / BUF_H;
-          let cssH = viewH * 0.96;
+          let cssH = availH * 0.96;
           let cssW = cssH * aspect;
-          if (cssW > viewW * 0.96) {
-            cssW = viewW * 0.96;
+          if (cssW > availW * 0.96) {
+            cssW = availW * 0.96;
             cssH = cssW / aspect;
           }
 
@@ -813,9 +1058,11 @@
           mainCanvas.height = Math.max(1, Math.floor(cssH * dpr));
           mainCanvas.style.width  = Math.floor(cssW) + 'px';
           mainCanvas.style.height = Math.floor(cssH) + 'px';
+          mainCtx.imageSmoothingEnabled = true;
+          mainCtx.imageSmoothingQuality = 'high';
         }
 
-        function renderFrame(t) {
+        function renderFrame(t, totalT) {
           const isIntro  = t < 4.0;
           const loopT    = isIntro ? 0 : ((t - 4.0) % 11.0);
           const loopNorm = loopT / 11.0;
@@ -829,10 +1076,14 @@
             }
           }
 
-          const introBudGlow = isIntro ? (1 - smoothstep(0.6, 3.6, t)) * 0.62 : 0;
+          const unfurl = isIntro ? smoothstep(0.0, 2.8, t) : 1.0;
+          const globalBloom = isIntro ? smoothstep(0.3, 3.6, t) : (1.0 - dusk);
 
-          const greetAlpha = lerp(0.14, 1.0, smoothstep(1.6, 3.4, t));
-          const breathe = 0.88 + 0.12 * Math.sin(t * 1.45) + dusk * 0.20;
+          // 1.6~3.4초에 밝아졌다가, 4초~16초(12초 동안) 아주 천천히 낮아져 은은하게(0.24) 유지
+          const greetIn    = lerp(0.14, 1.0, smoothstep(1.6, 3.4, totalT));
+          const greetFade  = smoothstep(4.0, 16.0, totalT);
+          const greetAlpha = lerp(greetIn, 0.24, greetFade);
+          const breathe = 0.88 + 0.12 * Math.sin(t * 1.45) + globalBloom * 0.18;
           greetingEl.style.opacity = greetAlpha.toFixed(3);
           greetingEl.style.filter =
             `drop-shadow(0 0 ${(9 * breathe).toFixed(1)}px rgba(255, 218, 160, ${(0.70 * greetAlpha).toFixed(2)})) ` +
@@ -842,8 +1093,7 @@
           matBuf.fill(0);
           idBuf.fill(0);
 
-          const sway   = Math.sin(t * 1.15);
-          const unfurl = isIntro ? smoothstep(0.0, 2.8, t) : 1.0;
+          const sway = Math.sin(t * 1.15);
 
           for (let i = 0; i < FLOWERS.length; i++) {
             const f = FLOWERS[i];
@@ -868,7 +1118,7 @@
             drawLeaf(LEAVES[i], sway, unfurl, 940 + i);
           }
           for (let i = 0; i < FILLER_BLOSSOMS.length; i++) {
-            drawFillerBlossom(FILLER_BLOSSOMS[i], unfurl, dusk, 960 + i * 2);
+            drawFillerBlossom(FILLER_BLOSSOMS[i], unfurl, globalBloom, 960 + i * 2);
           }
 
           for (let i = 0; i < FLOWERS.length; i++) {
@@ -882,9 +1132,10 @@
             } else {
               openAmount = lerp(f.openW, f.openW * 0.56, dusk);
             }
+            const bloomFactor = smoothstep(0.50, 1.0, openAmount / f.openW);
             const sx = sway * 6.5 * (0.5 + (800 - f.y) / 600);
             const sy = rise + Math.cos(t * 0.92 + i) * 2.8;
-            drawDaisy(f, openAmount, dusk, introBudGlow, sx, sy, i);
+            drawDaisy(f, openAmount, bloomFactor, sx, sy, i);
           }
 
           drawSatinRibbon(t, unfurl);
@@ -951,33 +1202,17 @@
                 continue;
               }
 
+              cellBest[cIdx]   = bestIdx;
               cellMat[cIdx]    = matBuf[bestIdx];
               cellZ[cIdx]      = bestZ;
               cellId[cIdx]     = idBuf[bestIdx];
-              cellNx[cIdx]     = nxBuf[bestIdx];
-              cellNy[cIdx]     = nyBuf[bestIdx];
-              cellNz[cIdx]     = nzBuf[bestIdx];
-              cellR[cIdx]      = rBuf[bestIdx] / 255;
-              cellG[cIdx]      = gBuf[bestIdx] / 255;
-              cellB[cIdx]      = bBuf[bestIdx] / 255;
-              cellAo[cIdx]     = aoBuf[bestIdx];
-              cellGlow[cIdx]   = glowBuf[bestIdx];
-              cellCrease[cIdx] = (mixedIds || (bestZ - minZ) > 2.2) ? 1.0 : 0.0;
+              cellCrease[cIdx] = (mixedIds || (bestZ - minZ) > 2.2) ? 1 : 0;
             }
           }
 
           asciiCtx.clearRect(0, 0, BUF_W, BUF_H);
           brightCtx.fillStyle = '#000000';
           brightCtx.fillRect(0, 0, BUF_W, BUF_H);
-
-          const fontStr = `700 ${CELL_H + 1}px "JetBrains Mono", Consolas, "Courier New", monospace`;
-          asciiCtx.font = fontStr;
-          asciiCtx.textAlign = 'center';
-          asciiCtx.textBaseline = 'middle';
-
-          brightCtx.font = fontStr;
-          brightCtx.textAlign = 'center';
-          brightCtx.textBaseline = 'middle';
 
           const lightAngle = isIntro ? lerp(-0.85, 0.35, t / 4.0) : (0.35 + loopNorm * Math.PI * 2);
           const lx = Math.sin(lightAngle) * 0.68;
@@ -1014,10 +1249,11 @@
               const mat = cellMat[idx];
               if (mat === 0) continue;
 
+              const bIdx = cellBest[idx];
               const z   = cellZ[idx];
-              const nx  = cellNx[idx];
-              const ny  = cellNy[idx];
-              const nz  = cellNz[idx];
+              const nx  = nxBuf[bIdx];
+              const ny  = nyBuf[bIdx];
+              const nz  = nzBuf[bIdx];
               const oid = cellId[idx];
               const cov = cellCov[idx];
 
@@ -1034,7 +1270,7 @@
               }
               if (shadow < 0.46) shadow = 0.46;
 
-              let isFrontEdge = cellCrease[idx] > 0.5 || cov < 4;
+              let isFrontEdge = cellCrease[idx] === 1 || cov < 4;
               let creaseAO = 1.0;
               if (x > 0 && x < COLS - 1 && y > 0 && y < ROWS - 1) {
                 const dL = cellZ[idx - 1] - z;
@@ -1057,7 +1293,7 @@
 
               const covScale = cov === 4 ? 1.0 : (cov === 3 ? 0.92 : (cov === 2 ? 0.80 : 0.66));
               const edgeBoost = (isFrontEdge && creaseAO > 0.9) ? EDGE_LIGHT : 1.0;
-              const ao = cellAo[idx] * creaseAO * covScale;
+              const ao = aoBuf[bIdx] * creaseAO * covScale;
 
               const ndotl = Math.max(0, nx * kLx + ny * kLy + nz * kLz);
               const fillW = Math.max(0, -nx * 0.40 - ny * 0.24 + nz * 0.58) * 0.26;
@@ -1069,12 +1305,16 @@
               const specPow = (mat === 5) ? 18 : 11;
               const spec = Math.pow(ndoth, specPow) * gloss * shadow;
 
-              const glow = cellGlow[idx];
+              const glow = glowBuf[bIdx];
               const diffTerm = ndotl * shadow * 0.94 + sss;
 
-              const litR = clamp01((cellR[idx] * (ambR + diffTerm * sunR + fillW * FILL_R + glow * 0.90) + spec * SPEC_R) * ao * edgeBoost);
-              const litG = clamp01((cellG[idx] * (ambG + diffTerm * sunG + fillW * FILL_G + glow * 0.72) + spec * SPEC_G) * ao * edgeBoost);
-              const litB = clamp01((cellB[idx] * (ambB + diffTerm * sunB + fillW * FILL_B + glow * 0.40) + spec * SPEC_B) * ao * edgeBoost);
+              const cr = rBuf[bIdx] * INV_255;
+              const cg = gBuf[bIdx] * INV_255;
+              const cb = bBuf[bIdx] * INV_255;
+
+              const litR = clamp01((cr * (ambR + diffTerm * sunR + fillW * FILL_R + glow * 0.90) + spec * SPEC_R) * ao * edgeBoost);
+              const litG = clamp01((cg * (ambG + diffTerm * sunG + fillW * FILL_G + glow * 0.72) + spec * SPEC_G) * ao * edgeBoost);
+              const litB = clamp01((cb * (ambB + diffTerm * sunB + fillW * FILL_B + glow * 0.40) + spec * SPEC_B) * ao * edgeBoost);
 
               const qr = quant6(litR);
               const qg = quant6(litG);
@@ -1123,7 +1363,7 @@
             if (sx < 0 || sx > BUF_W || sy < 0 || sy > BUF_H) continue;
 
             const tw = 0.45 + 0.55 * Math.sin(t * 2.2 + m.phase);
-            const alpha = (0.34 + 0.44 * tw) * (0.85 + 0.25 * dusk);
+            const alpha = (0.28 + 0.44 * tw) * lerp(0.18, 1.0, globalBloom);
             const dotStyle = `rgba(255, 224, 152, ${alpha.toFixed(2)})`;
             asciiCtx.fillStyle = dotStyle;
             asciiCtx.fillText('·', sx, sy);
@@ -1131,17 +1371,10 @@
             brightCtx.fillText('·', sx, sy);
           }
 
-          bloom1Ctx.imageSmoothingEnabled = true;
-          bloom1Ctx.imageSmoothingQuality = 'high';
           bloom1Ctx.drawImage(brightCanvas, 0, 0, bloom1.width, bloom1.height);
-
-          bloom2Ctx.imageSmoothingEnabled = true;
-          bloom2Ctx.imageSmoothingQuality = 'high';
           bloom2Ctx.drawImage(bloom1, 0, 0, bloom2.width, bloom2.height);
-
-          bloom3Ctx.imageSmoothingEnabled = true;
-          bloom3Ctx.imageSmoothingQuality = 'high';
           bloom3Ctx.drawImage(bloom2, 0, 0, bloom3.width, bloom3.height);
+          bloom4Ctx.drawImage(bloom3, 0, 0, bloom4.width, bloom4.height);
 
           const pw = mainCanvas.width;
           const ph = mainCanvas.height;
@@ -1151,27 +1384,32 @@
           mainCtx.fillStyle = '#000000';
           mainCtx.fillRect(0, 0, pw, ph);
 
-          mainCtx.imageSmoothingEnabled = true;
-          mainCtx.imageSmoothingQuality = 'high';
+          const bloomCurve = globalBloom * globalBloom * (3 - 2 * globalBloom);
+          const gScale = GLOW_INTENSITY * lerp(0.08, 0.58, bloomCurve);
 
-          const gScale = GLOW_INTENSITY * 0.5;
+          const padX = pw * 0.045;
+          const padY = ph * 0.025;
+
           mainCtx.globalCompositeOperation = 'lighter';
 
-          mainCtx.globalAlpha = 0.55 * gScale;
+          mainCtx.globalAlpha = 0.50 * gScale;
           mainCtx.drawImage(bloom1, 0, 0, pw, ph);
 
-          mainCtx.globalAlpha = 0.62 * gScale;
+          mainCtx.globalAlpha = 0.58 * gScale;
           mainCtx.drawImage(bloom2, 0, 0, pw, ph);
 
-          mainCtx.globalAlpha = 0.52 * gScale;
-          mainCtx.drawImage(bloom3, 0, 0, pw, ph);
+          mainCtx.globalAlpha = 0.54 * gScale;
+          mainCtx.drawImage(bloom3, -padX * 0.5, -padY * 0.5, pw + padX, ph + padY);
+
+          mainCtx.globalAlpha = 0.46 * gScale;
+          mainCtx.drawImage(bloom4, -padX, -padY, pw + padX * 2, ph + padY * 2);
 
           mainCtx.globalCompositeOperation = 'source-over';
           mainCtx.globalAlpha = 1.0;
           mainCtx.drawImage(asciiCanvas, 0, 0, pw, ph);
 
           mainCtx.globalCompositeOperation = 'lighter';
-          mainCtx.globalAlpha = 0.35 * gScale;
+          mainCtx.globalAlpha = 0.32 * gScale;
           mainCtx.drawImage(bloom2, 0, 0, pw, ph);
 
           mainCtx.globalCompositeOperation = 'source-over';
@@ -1179,24 +1417,30 @@
         }
 
         window.addEventListener('resize', resize);
+        window.addEventListener('orientationchange', () => setTimeout(resize, 100));
+        if (window.visualViewport) {
+          window.visualViewport.addEventListener('resize', resize);
+        }
 
         resize();
-        let animTime = 0.0;
-        let lastNow  = 0;
+        let animTime  = 0.0;
+        let totalTime = 0.0;
+        let lastNow   = 0;
 
-        renderFrame(0.0);
+        renderFrame(0.0, 0.0);
 
         function tick(now) {
           if (!lastNow) lastNow = now;
           const dt = Math.min(0.05, Math.max(0, (now - lastNow) / 1000));
           lastNow = now;
 
-          animTime += dt;
+          totalTime += dt;
+          animTime  += dt;
           if (animTime >= 15.0) {
             animTime = 4.0 + ((animTime - 4.0) % 11.0);
           }
 
-          renderFrame(animTime);
+          renderFrame(animTime, totalTime);
           requestAnimationFrame(tick);
         }
 
