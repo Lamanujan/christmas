@@ -1,0 +1,1214 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>ToYou</title>
+  <meta property="og:title" content="ToYou" />
+  <meta property="og:type" content="website" />
+  <meta property="og:description" content="ToYou" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@1,500;1,600&family=JetBrains+Mono:wght@700&display=swap" rel="stylesheet" />
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+    }
+    #stage-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 100vw;
+      height: 100vh;
+      background: #000000;
+    }
+    #stage {
+      display: block;
+      background: #000000;
+    }
+    #greeting {
+      position: absolute;
+      left: 50%;
+      bottom: clamp(14px, 3.6vh, 42px);
+      transform: translateX(-50%);
+      pointer-events: none;
+      text-align: center;
+      white-space: nowrap;
+      opacity: 0.12;
+      will-change: opacity, filter;
+      z-index: 10;
+    }
+    .greeting-text {
+      display: inline-block;
+      font-family: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
+      font-style: italic;
+      font-weight: 500;
+      font-size: clamp(26px, 4.2vh, 48px);
+      letter-spacing: 0.06em;
+      line-height: 1.15;
+      background: linear-gradient(120deg, #fff6e0 0%, #e6b37e 50%, #ffdfa8 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      text-shadow: 0 0 18px rgba(255, 218, 160, 0.32);
+    }
+  </style>
+</head>
+<body>
+  <div id="stage-wrap">
+    <canvas id="stage"></canvas>
+    <div id="greeting" aria-label="Merry Christmas">
+      <span class="greeting-text">Merry Christmas</span>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      function init() {
+        const GLOW_INTENSITY = 1.80;
+
+        const mainCanvas = document.getElementById('stage');
+        const mainCtx    = mainCanvas.getContext('2d', { alpha: false });
+        const greetingEl = document.getElementById('greeting');
+
+        const COLS   = 116;
+        const ROWS   = 162;
+        const SUB_W  = COLS * 2;
+        const SUB_H  = ROWS * 2;
+        const NSUB   = SUB_W * SUB_H;
+
+        const CELL_W = 8;
+        const CELL_H = 9;
+        const BUF_W  = COLS * CELL_W;
+        const BUF_H  = ROWS * CELL_H;
+
+        const asciiCanvas = document.createElement('canvas');
+        asciiCanvas.width  = BUF_W;
+        asciiCanvas.height = BUF_H;
+        const asciiCtx = asciiCanvas.getContext('2d', { alpha: true });
+
+        const brightCanvas = document.createElement('canvas');
+        brightCanvas.width  = BUF_W;
+        brightCanvas.height = BUF_H;
+        const brightCtx = brightCanvas.getContext('2d', { alpha: false });
+
+        const bloom1 = document.createElement('canvas');
+        bloom1.width  = Math.max(1, BUF_W >> 2);
+        bloom1.height = Math.max(1, BUF_H >> 2);
+        const bloom1Ctx = bloom1.getContext('2d', { alpha: false });
+
+        const bloom2 = document.createElement('canvas');
+        bloom2.width  = Math.max(1, BUF_W >> 3);
+        bloom2.height = Math.max(1, BUF_H >> 3);
+        const bloom2Ctx = bloom2.getContext('2d', { alpha: false });
+
+        const bloom3 = document.createElement('canvas');
+        bloom3.width  = Math.max(1, BUF_W >> 4);
+        bloom3.height = Math.max(1, BUF_H >> 4);
+        const bloom3Ctx = bloom3.getContext('2d', { alpha: false });
+
+        const zBuf    = new Float32Array(NSUB);
+        const nxBuf   = new Float32Array(NSUB);
+        const nyBuf   = new Float32Array(NSUB);
+        const nzBuf   = new Float32Array(NSUB);
+        const rBuf    = new Uint8Array(NSUB);
+        const gBuf    = new Uint8Array(NSUB);
+        const bBuf    = new Uint8Array(NSUB);
+        const matBuf  = new Uint8Array(NSUB);
+        const idBuf   = new Int16Array(NSUB);
+        const aoBuf   = new Float32Array(NSUB);
+        const glowBuf = new Float32Array(NSUB);
+
+        const NCELLS     = COLS * ROWS;
+        const cellZ      = new Float32Array(NCELLS);
+        const cellMat    = new Uint8Array(NCELLS);
+        const cellId     = new Int16Array(NCELLS);
+        const cellCov    = new Uint8Array(NCELLS);
+        const cellNx     = new Float32Array(NCELLS);
+        const cellNy     = new Float32Array(NCELLS);
+        const cellNz     = new Float32Array(NCELLS);
+        const cellR      = new Float32Array(NCELLS);
+        const cellG      = new Float32Array(NCELLS);
+        const cellB      = new Float32Array(NCELLS);
+        const cellAo     = new Float32Array(NCELLS);
+        const cellGlow   = new Float32Array(NCELLS);
+        const cellCrease = new Float32Array(NCELLS);
+
+        const colorCache = new Map();
+        function getRgbStr(qr, qg, qb) {
+          const key = (qr << 16) | (qg << 8) | qb;
+          let str = colorCache.get(key);
+          if (str === undefined) {
+            str = `rgb(${qr},${qg},${qb})`;
+            colorCache.set(key, str);
+          }
+          return str;
+        }
+        function quant6(v01) {
+          const iv = Math.round(clamp01(v01) * 255);
+          const q = Math.round(iv / 6) * 6;
+          return q > 252 ? 255 : q;
+        }
+
+        const KEY_R  = 255 / 255, KEY_G  = 246 / 255, KEY_B  = 228 / 255;
+        const DUSK_R = 255 / 255, DUSK_G = 194 / 255, DUSK_B = 112 / 255;
+        const FILL_R = 255 / 255, FILL_G = 240 / 255, FILL_B = 218 / 255;
+        const AMB_R  = 255 / 255, AMB_G  = 232 / 255, AMB_B  = 200 / 255;
+        const SPEC_R = 255 / 255, SPEC_G = 242 / 255, SPEC_B = 216 / 255;
+
+        const EDGE_LIGHT = 1.12;
+
+        const MAT_STRINGS = [
+          ' ',
+          'dayseyedaisybloom',
+          'sunlight',
+          'stem',
+          'leaf',
+          'satinribbon'
+        ];
+        const EDGE_CHARS = "/\\|_-=()<>^v~'`.,:;";
+        const EDGE_LEN   = EDGE_CHARS.length;
+
+        const DEG = Math.PI / 180;
+
+        function clamp01(v) {
+          return v < 0 ? 0 : (v > 1 ? 1 : v);
+        }
+        function lerp(a, b, t) {
+          return a + (b - a) * t;
+        }
+        function smoothstep(e0, e1, x) {
+          const t = clamp01((x - e0) / (e1 - e0));
+          return t * t * (3 - 2 * t);
+        }
+        function springOut(t) {
+          const c = clamp01(t);
+          return 1 - Math.pow(1 - c, 3) * Math.cos(c * Math.PI * 0.55);
+        }
+
+        let seed = 4093;
+        function rand() {
+          seed = (seed * 1664525 + 1013904223) >>> 0;
+          return seed / 4294967296;
+        }
+
+        const WORLD_CX = 376.0;
+        const WORLD_CY = 815.0;
+        const SUB_CX   = SUB_W * 0.50;
+        const SUB_CY   = SUB_H * 0.46;
+        const SCALE_X  = (SUB_W * 0.88) / 680.0;
+        const SCALE_Y  = (SUB_H * 0.80) / 960.0;
+
+        const tmpP = new Float32Array(3);
+        const tmpN = new Float32Array(3);
+
+        function projectSub(wx, wy, wz, out) {
+          const dx = wx - WORLD_CX;
+          const dy = wy - WORLD_CY;
+          const persp = 1280.0 / (1280.0 - wz * 0.65);
+          out[0] = SUB_CX + dx * persp * SCALE_X;
+          out[1] = SUB_CY + dy * persp * SCALE_Y;
+          out[2] = wz;
+        }
+
+        function safeNormal(nx, ny, nz, out) {
+          if (nz < 0.06) {
+            nx = -nx;
+            ny = -ny;
+            nz = Math.abs(nz) + 0.06;
+          }
+          const inv = 1.0 / (Math.hypot(nx, ny, nz) || 1.0);
+          out[0] = nx * inv;
+          out[1] = ny * inv;
+          out[2] = nz * inv;
+        }
+
+        function plotSub(ix, iy, z, nx, ny, nz, r, g, b, ao, glow, mat, id) {
+          if (ix < 0 || ix >= SUB_W || iy < 0 || iy >= SUB_H) return;
+          const idx = iy * SUB_W + ix;
+          if (z > zBuf[idx]) {
+            zBuf[idx]    = z;
+            nxBuf[idx]   = nx;
+            nyBuf[idx]   = ny;
+            nzBuf[idx]   = nz;
+            rBuf[idx]    = r;
+            gBuf[idx]    = g;
+            bBuf[idx]    = b;
+            aoBuf[idx]   = ao;
+            glowBuf[idx] = glow;
+            matBuf[idx]  = mat;
+            idBuf[idx]   = id;
+          }
+        }
+
+        function plotSubDisk(fx, fy, z, nx, ny, nz, r, g, b, ao, glow, mat, id, rad) {
+          const cx = Math.round(fx);
+          const cy = Math.round(fy);
+          if (rad <= 0.6) {
+            plotSub(cx, cy, z, nx, ny, nz, r, g, b, ao, glow, mat, id);
+            return;
+          }
+          const ir = Math.ceil(rad);
+          const r2 = rad * rad;
+          for (let dy = -ir; dy <= ir; dy++) {
+            for (let dx = -ir; dx <= ir; dx++) {
+              if (dx * dx + dy * dy <= r2) {
+                plotSub(cx + dx, cy + dy, z, nx, ny, nz, r, g, b, ao, glow, mat, id);
+              }
+            }
+          }
+        }
+
+        function rasterTri(
+          x0, y0, z0, nx0, ny0, nz0, r0, g0, b0, ao0, gl0,
+          x1, y1, z1, nx1, ny1, nz1, r1, g1, b1, ao1, gl1,
+          x2, y2, z2, nx2, ny2, nz2, r2, g2, b2, ao2, gl2,
+          mat, id
+        ) {
+          let minX = Math.floor(Math.min(x0, x1, x2));
+          let maxX = Math.ceil(Math.max(x0, x1, x2));
+          let minY = Math.floor(Math.min(y0, y1, y2));
+          let maxY = Math.ceil(Math.max(y0, y1, y2));
+
+          if (maxX < 0 || minX >= SUB_W || maxY < 0 || minY >= SUB_H) return;
+          if (minX < 0) minX = 0;
+          if (maxX >= SUB_W) maxX = SUB_W - 1;
+          if (minY < 0) minY = 0;
+          if (maxY >= SUB_H) maxY = SUB_H - 1;
+
+          const denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
+          if (Math.abs(denom) < 1e-4) return;
+          const invDenom = 1.0 / denom;
+
+          for (let py = minY; py <= maxY; py++) {
+            const ppy = py + 0.5;
+            const rowOff = py * SUB_W;
+            for (let px = minX; px <= maxX; px++) {
+              const ppx = px + 0.5;
+              const w0 = ((y1 - y2) * (ppx - x2) + (x2 - x1) * (ppy - y2)) * invDenom;
+              if (w0 < -0.02) continue;
+              const w1 = ((y2 - y0) * (ppx - x2) + (x0 - x2) * (ppy - y2)) * invDenom;
+              if (w1 < -0.02) continue;
+              const w2 = 1.0 - w0 - w1;
+              if (w2 < -0.02) continue;
+
+              const z = w0 * z0 + w1 * z1 + w2 * z2;
+              const idx = rowOff + px;
+              if (z > zBuf[idx]) {
+                zBuf[idx]    = z;
+                nxBuf[idx]   = w0 * nx0 + w1 * nx1 + w2 * nx2;
+                nyBuf[idx]   = w0 * ny0 + w1 * ny1 + w2 * ny2;
+                nzBuf[idx]   = w0 * nz0 + w1 * nz1 + w2 * nz2;
+                rBuf[idx]    = (w0 * r0 + w1 * r1 + w2 * r2) | 0;
+                gBuf[idx]    = (w0 * g0 + w1 * g1 + w2 * g2) | 0;
+                bBuf[idx]    = (w0 * b0 + w1 * b1 + w2 * b2) | 0;
+                aoBuf[idx]   = w0 * ao0 + w1 * ao1 + w2 * ao2;
+                glowBuf[idx] = w0 * gl0 + w1 * gl1 + w2 * gl2;
+                matBuf[idx]  = mat;
+                idBuf[idx]   = id;
+              }
+            }
+          }
+        }
+
+        const KNOT_X = 363.0;
+        const KNOT_Y = 968.0;
+        const KNOT_Z = 14.0;
+
+        const RAW_FLOWERS = [
+          { pos: [352, 548, -42], norm: [ 0.10, -0.60, 0.70], R:  82, openW: 0.62, delay: 0.42 },
+          { pos: [392, 648, -30], norm: [-0.10, -0.50, 0.80], R:  84, openW: 0.66, delay: 0.36 },
+          { pos: [200, 606, -14], norm: [-0.62, -0.42, 0.62], R:  82, openW: 0.80, delay: 0.38 },
+          { pos: [532, 616, -12], norm: [ 0.50, -0.30, 0.78], R:  88, openW: 0.80, delay: 0.34 },
+          { pos: [468, 450,   4], norm: [ 0.34, -0.66, 0.62], R: 102, openW: 0.90, delay: 0.24 },
+          { pos: [547, 734,  16], norm: [ 0.74, -0.06, 0.62], R:  96, openW: 0.92, delay: 0.28 },
+          { pos: [276, 492,  24], norm: [-0.20, -0.80, 0.56], R: 102, openW: 1.00, delay: 0.20 },
+          { pos: [440, 536,  32], norm: [ 0.26, -0.70, 0.62], R: 104, openW: 0.92, delay: 0.16 },
+          { pos: [222, 812,  30], norm: [-0.62,  0.34, 0.66], R:  84, openW: 0.95, delay: 0.30 },
+          { pos: [291, 622,  44], norm: [-0.10, -0.68, 0.68], R: 102, openW: 1.00, delay: 0.10 },
+          { pos: [280, 732,  56], norm: [-0.34, -0.50, 0.76], R:  82, openW: 0.98, delay: 0.14 },
+          { pos: [418, 732,  76], norm: [ 0.03, -0.10, 0.99], R: 112, openW: 1.00, delay: 0.00 }
+        ];
+
+        const PETAL_ROWS = [
+          { count: 21, lenMul: 1.00, tiltDeg:  4.0, offDeg: 0.0, zOff: -4.0 },
+          { count: 19, lenMul: 0.93, tiltDeg: 17.0, offDeg: 4.5, zOff:  0.0 },
+          { count:  9, lenMul: 0.74, tiltDeg: 34.0, offDeg: 8.0, zOff:  4.0 }
+        ];
+
+        const DISC_SHARE    = 0.36;
+        const DISC_DOME     = 0.13;
+        const PETAL_START   = 0.33;
+        const MAX_HALF_W    = 0.088;
+        const PETAL_CURL    = -26.0 * DEG;
+        const CLOSED_RISE   =  74.0 * DEG;
+        const CLOSED_CURL   =  34.0 * DEG;
+        const CLOSED_LENGTH =  0.70;
+        const PETAL_CUP     =  0.26;
+        const PETAL_GROOVE  =  0.065;
+
+        let nextPetalId = 1;
+        const FLOWERS = RAW_FLOWERS.map((rf, fi) => {
+          const nx0 = rf.norm[0], ny0 = rf.norm[1], nz0 = rf.norm[2];
+          const nInv = 1.0 / (Math.hypot(nx0, ny0, nz0) || 1.0);
+          const N = [nx0 * nInv, ny0 * nInv, nz0 * nInv];
+
+          let ux = -1.0 * N[2];
+          let uy = 0.0;
+          let uz = 1.0 * N[0];
+          const uLen = Math.hypot(ux, uy, uz);
+          if (uLen < 1e-4) { ux = 1; uy = 0; uz = 0; }
+          else { ux /= uLen; uy /= uLen; uz /= uLen; }
+          const U = [ux, uy, uz];
+          const V = [
+            N[1] * U[2] - N[2] * U[1],
+            N[2] * U[0] - N[0] * U[2],
+            N[0] * U[1] - N[1] * U[0]
+          ];
+
+          const rows = PETAL_ROWS.map((row) => {
+            const petals = [];
+            for (let pi = 0; pi < row.count; pi++) {
+              const ang = (row.offDeg + (pi / row.count) * 360.0 + fi * 13.7) * DEG;
+              petals.push({
+                ca: Math.cos(ang),
+                sa: Math.sin(ang),
+                id: nextPetalId++
+              });
+            }
+            return {
+              lenMul: row.lenMul,
+              tiltRad: row.tiltDeg * DEG,
+              zOff: row.zOff,
+              petals
+            };
+          });
+
+          return {
+            x: rf.pos[0],
+            y: rf.pos[1],
+            z: rf.pos[2],
+            R: rf.R,
+            openW: rf.openW,
+            delay: rf.delay,
+            U, V, N,
+            rows
+          };
+        });
+
+        const SEGMENTS = 5;
+        const PETAL_RINGS = [];
+        for (let s = 0; s <= SEGMENTS; s++) {
+          const u = s / SEGMENTS;
+          let wShape;
+          if (u === 0) {
+            wShape = 0.34;
+          } else if (u === 1) {
+            wShape = 0.16;
+          } else {
+            wShape = Math.sin(Math.pow(u, 0.72) * Math.PI) * (0.45 + 0.65 * Math.pow(u, 0.45));
+            if (wShape > 1.0) wShape = 1.0;
+          }
+          const colorT = smoothstep(0.0, 0.35, u);
+          const r = Math.round(lerp(224, 252, colorT));
+          const g = Math.round(lerp(214, 248, colorT));
+          const b = Math.round(lerp(130, 240, colorT));
+          const baseAO = lerp(0.68, 1.0, smoothstep(0.0, 0.36, u));
+          PETAL_RINGS.push({ u, wShape, r, g, b, baseAO });
+        }
+
+        const GOLDEN_ANGLE = 2.399963229728653;
+        const FLORET_COUNT = 230;
+        const FLORETS = [];
+        for (let i = 0; i < FLORET_COUNT; i++) {
+          const rNorm = Math.sqrt((i + 0.5) / FLORET_COUNT);
+          const theta = i * GOLDEN_ANGLE;
+          let r, g, b;
+          if (rNorm < 0.45) {
+            const k = rNorm / 0.45;
+            r = lerp(120, 244, k);
+            g = lerp(62, 132, k);
+            b = lerp(10, 12, k);
+          } else {
+            const k = (rNorm - 0.45) / 0.55;
+            r = lerp(244, 255, k);
+            g = lerp(132, 196, k);
+            b = lerp(12, 24, k);
+          }
+          const dimple = (i % 3 === 0) ? 0.80 : ((i % 2 === 0) ? 1.05 : 0.94);
+          FLORETS.push({
+            cx: Math.cos(theta) * rNorm,
+            cy: Math.sin(theta) * rNorm,
+            rNorm,
+            dome: Math.sqrt(Math.max(0, 1 - rNorm * rNorm)),
+            r: Math.min(255, Math.round(r * dimple)),
+            g: Math.min(255, Math.round(g * dimple)),
+            b: Math.min(255, Math.round(b * dimple))
+          });
+        }
+
+        const EXTRA_STEMS = [
+          { tx: 256, ty: 580, tz: -62, bx: 422, by: 1272, bz: -28 },
+          { tx: 492, ty: 580, tz: -62, bx: 310, by: 1272, bz: -28 },
+          { tx: 330, ty: 510, tz: -78, bx: 396, by: 1284, bz: -34 },
+          { tx: 416, ty: 510, tz: -78, bx: 334, by: 1284, bz: -34 }
+        ];
+
+        const LEAVES = [
+          { sx: 320, sy: 874, sz:  10, angle: -2.42, len: 210, width: 46, droop: 68 },
+          { sx: 412, sy: 874, sz:  10, angle: -0.72, len: 210, width: 46, droop: 68 },
+          { sx: 294, sy: 798, sz: -18, angle: -2.64, len: 186, width: 40, droop: 52 },
+          { sx: 438, sy: 798, sz: -18, angle: -0.50, len: 186, width: 40, droop: 52 },
+          { sx: 338, sy: 922, sz:  28, angle: -2.78, len: 162, width: 36, droop: 84 },
+          { sx: 394, sy: 922, sz:  28, angle: -0.36, len: 162, width: 36, droop: 84 },
+          { sx: 288, sy: 690, sz: -48, angle: -2.26, len: 154, width: 34, droop: 40 },
+          { sx: 444, sy: 690, sz: -48, angle: -0.88, len: 154, width: 34, droop: 40 }
+        ];
+        for (let i = 0; i < LEAVES.length; i++) {
+          LEAVES[i].ca = Math.cos(LEAVES[i].angle);
+          LEAVES[i].sa = Math.sin(LEAVES[i].angle);
+        }
+
+        const FILLER_BLOSSOMS = [
+          { x: 212, y: 694, z: -26, r: 22 },
+          { x: 522, y: 684, z: -24, r: 22 }
+        ];
+
+        const RIBBON_TAILS = [
+          { dx: -72, len: 235, freq: 1.25, phase: 0.0, zOff:  22 },
+          { dx:  72, len: 230, freq: 1.38, phase: 2.4, zOff:  20 },
+          { dx:   8, len: 248, freq: 1.08, phase: 1.3, zOff: -12 }
+        ];
+
+        const MOTES = [];
+        for (let i = 0; i < 68; i++) {
+          MOTES.push({
+            x: WORLD_CX + (rand() - 0.5) * 740,
+            y: WORLD_CY + (rand() - 0.5) * 980,
+            z: (rand() - 0.5) * 240,
+            speed: 20 + rand() * 34,
+            phase: rand() * Math.PI * 2,
+            amp: 12 + rand() * 24
+          });
+        }
+
+        const ringX  = new Float32Array(18);
+        const ringY  = new Float32Array(18);
+        const ringZ  = new Float32Array(18);
+        const ringNx = new Float32Array(18);
+        const ringNy = new Float32Array(18);
+        const ringNz = new Float32Array(18);
+        const ringR  = new Float32Array(18);
+        const ringG  = new Float32Array(18);
+        const ringB  = new Float32Array(18);
+        const ringAo = new Float32Array(18);
+        const ringGl = new Float32Array(18);
+
+        function drawStem(x0, y0, z0, x1, y1, z1, x2, y2, z2, steps, id) {
+          for (let i = 0; i <= steps; i++) {
+            const u = i / steps;
+            const iu = 1 - u;
+            const wx = iu * iu * x0 + 2 * iu * u * x1 + u * u * x2;
+            const wy = iu * iu * y0 + 2 * iu * u * y1 + u * u * y2;
+            const wz = iu * iu * z0 + 2 * iu * u * z1 + u * u * z2;
+
+            projectSub(wx, wy, wz, tmpP);
+            safeNormal(0.16, -0.22, 0.96, tmpN);
+
+            const shade = 0.78 + 0.22 * (1 - u);
+            plotSubDisk(
+              tmpP[0], tmpP[1], tmpP[2],
+              tmpN[0], tmpN[1], tmpN[2],
+              Math.round(104 * shade), Math.round(148 * shade), Math.round(52 * shade),
+              0.92, 0.02, 3, id, 1.35
+            );
+          }
+        }
+
+        function drawLeaf(leaf, sway, unfurl, id) {
+          const steps = 26;
+          const ca = leaf.ca, sa = leaf.sa;
+          const px = -sa, py = ca;
+          const len = leaf.len * lerp(0.55, 1.0, unfurl);
+
+          for (let i = 1; i <= steps; i++) {
+            const u = i / steps;
+            const bend = u * u * leaf.droop;
+            const cx = leaf.sx + ca * len * u + sway * 8.0 * u;
+            const cy = leaf.sy + sa * len * u + bend;
+            const cz = leaf.sz + Math.sin(u * Math.PI) * 26.0;
+
+            const serrate = 1.0 + 0.14 * Math.sin(u * 22.0);
+            const halfW = leaf.width * Math.sin(u * Math.PI) * serrate * lerp(0.65, 1.0, unfurl);
+
+            for (let w = -3; w <= 3; w++) {
+              const v = w / 3.0;
+              const wx = cx + px * halfW * v;
+              const wy = cy + py * halfW * v;
+              const wz = cz - Math.abs(v) * 7.5;
+
+              projectSub(wx, wy, wz, tmpP);
+              safeNormal(px * v * 0.45, -0.35, 0.84, tmpN);
+
+              const vein = Math.abs(v) < 0.22 ? 1.15 : 0.94;
+              plotSubDisk(
+                tmpP[0], tmpP[1], tmpP[2],
+                tmpN[0], tmpN[1], tmpN[2],
+                Math.min(255, Math.round(72 * vein)),
+                Math.min(255, Math.round(130 * vein)),
+                Math.min(255, Math.round(48 * vein)),
+                0.94, 0.03, 4, id, 1.05
+              );
+            }
+          }
+        }
+
+        function drawFillerBlossom(fb, unfurl, duskGlow, id) {
+          const rad = fb.r * lerp(0.5, 1.0, unfurl);
+          for (let i = 0; i < 8; i++) {
+            const a = (i / 8) * Math.PI * 2;
+            const wx = fb.x + Math.cos(a) * rad;
+            const wy = fb.y + Math.sin(a) * rad;
+            projectSub(wx, wy, fb.z, tmpP);
+            safeNormal(Math.cos(a) * 0.3, Math.sin(a) * 0.3, 0.9, tmpN);
+            plotSubDisk(tmpP[0], tmpP[1], tmpP[2], tmpN[0], tmpN[1], tmpN[2], 250, 242, 224, 0.95, 0.14 + duskGlow * 0.25, 1, id, 1.5);
+          }
+          projectSub(fb.x, fb.y, fb.z + 4, tmpP);
+          plotSubDisk(tmpP[0], tmpP[1], tmpP[2], 0, 0, 1, 248, 178, 36, 1.0, 0.30 + duskGlow * 0.35, 2, id + 1, 1.6);
+        }
+
+        function drawDaisy(f, openAmount, duskGlow, introBudGlow, swayX, swayY, flowerIdx) {
+          const cx = f.x + swayX;
+          const cy = f.y + swayY;
+          const cz = f.z;
+          const R  = f.R;
+          const U = f.U, V = f.V, N = f.N;
+
+          const rStart = R * PETAL_START;
+          const maxHalfW = R * MAX_HALF_W;
+
+          for (let ri = 0; ri < f.rows.length; ri++) {
+            const row = f.rows[ri];
+            const lenScale = lerp(CLOSED_LENGTH, 1.0, openAmount);
+            const rowLen = R * row.lenMul * lenScale - rStart;
+            const baseRise = lerp(CLOSED_RISE, row.tiltRad, openAmount);
+            const curlAmt  = lerp(CLOSED_CURL, PETAL_CURL, openAmount);
+            const rowAO    = ri === 0 ? 0.96 : (ri === 1 ? 0.98 : 1.0);
+
+            const petals = row.petals;
+            for (let pi = 0; pi < petals.length; pi++) {
+              const pt = petals[pi];
+              const ca = pt.ca, sa = pt.sa;
+
+              const dx = U[0] * ca + V[0] * sa;
+              const dy = U[1] * ca + V[1] * sa;
+              const dz = U[2] * ca + V[2] * sa;
+
+              const tx = -U[0] * sa + V[0] * ca;
+              const ty = -U[1] * sa + V[1] * ca;
+              const tz = -U[2] * sa + V[2] * ca;
+
+              for (let s = 0; s <= SEGMENTS; s++) {
+                const ring = PETAL_RINGS[s];
+                const u = ring.u;
+                const ang = baseRise + curlAmt * u * u;
+                const cosA = Math.cos(ang);
+                const sinA = Math.sin(ang);
+
+                const distD = rStart + u * rowLen * cosA;
+                const distN = row.zOff + u * rowLen * sinA + Math.sin(u * Math.PI) * (R * 0.05);
+                const hw = maxHalfW * ring.wShape;
+
+                const snx = N[0] * cosA - dx * sinA;
+                const sny = N[1] * cosA - dy * sinA;
+                const snz = N[2] * cosA - dz * sinA;
+
+                const gl = duskGlow * (0.28 + 0.42 * (1 - u)) + introBudGlow * (0.36 + 0.28 * (1 - u)) + 0.05 * (1 - u);
+
+                for (let k = 0; k < 3; k++) {
+                  const v = k - 1;
+                  const idx = s * 3 + k;
+
+                  const cupLift = (v === 0) ? (-PETAL_GROOVE * hw * 2.2) : (PETAL_CUP * hw);
+                  const wx = cx + dx * distD + N[0] * (distN + cupLift) + tx * (v * hw);
+                  const wy = cy + dy * distD + N[1] * (distN + cupLift) + ty * (v * hw);
+                  const wz = cz + dz * distD + N[2] * (distN + cupLift) + tz * (v * hw);
+
+                  projectSub(wx, wy, wz, tmpP);
+                  ringX[idx] = tmpP[0];
+                  ringY[idx] = tmpP[1];
+                  ringZ[idx] = tmpP[2];
+
+                  const tilt = v * 0.36;
+                  safeNormal(snx + tx * tilt, sny + ty * tilt, snz + tz * tilt, tmpN);
+                  ringNx[idx] = tmpN[0];
+                  ringNy[idx] = tmpN[1];
+                  ringNz[idx] = tmpN[2];
+
+                  ringR[idx]  = ring.r;
+                  ringG[idx]  = ring.g;
+                  ringB[idx]  = ring.b;
+                  const veinAO = (v === 0) ? 0.93 : 1.0;
+                  ringAo[idx] = ring.baseAO * veinAO * rowAO;
+                  ringGl[idx] = gl;
+                }
+              }
+
+              for (let s = 0; s < SEGMENTS; s++) {
+                const a0 = s * 3;
+                const b0 = (s + 1) * 3;
+
+                rasterTri(
+                  ringX[a0],   ringY[a0],   ringZ[a0],   ringNx[a0],   ringNy[a0],   ringNz[a0],   ringR[a0],   ringG[a0],   ringB[a0],   ringAo[a0],   ringGl[a0],
+                  ringX[a0+1], ringY[a0+1], ringZ[a0+1], ringNx[a0+1], ringNy[a0+1], ringNz[a0+1], ringR[a0+1], ringG[a0+1], ringB[a0+1], ringAo[a0+1], ringGl[a0+1],
+                  ringX[b0+1], ringY[b0+1], ringZ[b0+1], ringNx[b0+1], ringNy[b0+1], ringNz[b0+1], ringR[b0+1], ringG[b0+1], ringB[b0+1], ringAo[b0+1], ringGl[b0+1],
+                  1, pt.id
+                );
+                rasterTri(
+                  ringX[a0],   ringY[a0],   ringZ[a0],   ringNx[a0],   ringNy[a0],   ringNz[a0],   ringR[a0],   ringG[a0],   ringB[a0],   ringAo[a0],   ringGl[a0],
+                  ringX[b0+1], ringY[b0+1], ringZ[b0+1], ringNx[b0+1], ringNy[b0+1], ringNz[b0+1], ringR[b0+1], ringG[b0+1], ringB[b0+1], ringAo[b0+1], ringGl[b0+1],
+                  ringX[b0],   ringY[b0],   ringZ[b0],   ringNx[b0],   ringNy[b0],   ringNz[b0],   ringR[b0],   ringG[b0],   ringB[b0],   ringAo[b0],   ringGl[b0],
+                  1, pt.id
+                );
+
+                rasterTri(
+                  ringX[a0+1], ringY[a0+1], ringZ[a0+1], ringNx[a0+1], ringNy[a0+1], ringNz[a0+1], ringR[a0+1], ringG[a0+1], ringB[a0+1], ringAo[a0+1], ringGl[a0+1],
+                  ringX[a0+2], ringY[a0+2], ringZ[a0+2], ringNx[a0+2], ringNy[a0+2], ringNz[a0+2], ringR[a0+2], ringG[a0+2], ringB[a0+2], ringAo[a0+2], ringGl[a0+2],
+                  ringX[b0+2], ringY[b0+2], ringZ[b0+2], ringNx[b0+2], ringNy[b0+2], ringNz[b0+2], ringR[b0+2], ringG[b0+2], ringB[b0+2], ringAo[b0+2], ringGl[b0+2],
+                  1, pt.id
+                );
+                rasterTri(
+                  ringX[a0+1], ringY[a0+1], ringZ[a0+1], ringNx[a0+1], ringNy[a0+1], ringNz[a0+1], ringR[a0+1], ringG[a0+1], ringB[a0+1], ringAo[a0+1], ringGl[a0+1],
+                  ringX[b0+2], ringY[b0+2], ringZ[b0+2], ringNx[b0+2], ringNy[b0+2], ringNz[b0+2], ringR[b0+2], ringG[b0+2], ringB[b0+2], ringAo[b0+2], ringGl[b0+2],
+                  ringX[b0+1], ringY[b0+1], ringZ[b0+1], ringNx[b0+1], ringNy[b0+1], ringNz[b0+1], ringR[b0+1], ringG[b0+1], ringB[b0+1], ringAo[b0+1], ringGl[b0+1],
+                  1, pt.id
+                );
+              }
+            }
+          }
+
+          const discR = R * DISC_SHARE;
+          const domeH = R * DISC_DOME;
+          const discId = 700 + flowerIdx;
+          for (let i = 0; i < FLORET_COUNT; i++) {
+            const fl = FLORETS[i];
+            const lx = fl.cx * discR;
+            const ly = fl.cy * discR;
+            const lz = 6.0 + fl.dome * domeH;
+
+            const wx = cx + U[0] * lx + V[0] * ly + N[0] * lz;
+            const wy = cy + U[1] * lx + V[1] * ly + N[1] * lz;
+            const wz = cz + U[2] * lx + V[2] * ly + N[2] * lz;
+
+            const wnx = U[0] * fl.cx * 0.65 + V[0] * fl.cy * 0.65 + N[0] * 0.85;
+            const wny = U[1] * fl.cx * 0.65 + V[1] * fl.cy * 0.65 + N[1] * 0.85;
+            const wnz = U[2] * fl.cx * 0.65 + V[2] * fl.cy * 0.65 + N[2] * 0.85;
+
+            projectSub(wx, wy, wz, tmpP);
+            safeNormal(wnx, wny, wnz, tmpN);
+
+            const gl = 0.24 + duskGlow * 0.60 + introBudGlow * 0.44 + fl.rNorm * 0.14;
+            plotSubDisk(tmpP[0], tmpP[1], tmpP[2], tmpN[0], tmpN[1], tmpN[2], fl.r, fl.g, fl.b, 1.0, gl, 2, discId, 1.15);
+          }
+        }
+
+        function drawSatinRibbon(t, unfurl) {
+          const fScale = lerp(0.55, 1.0, unfurl);
+
+          for (let y = -3; y <= 3; y++) {
+            for (let x = -4; x <= 4; x++) {
+              const wx = KNOT_X + x * 7.0;
+              const wy = KNOT_Y + y * 6.5;
+              const wz = KNOT_Z + 34.0 - (x * x + y * y) * 0.9;
+              projectSub(wx, wy, wz, tmpP);
+              safeNormal(x * 0.14, y * 0.14, 0.96, tmpN);
+              plotSubDisk(tmpP[0], tmpP[1], tmpP[2], tmpN[0], tmpN[1], tmpN[2], 238, 186, 134, 1.0, 0.14, 5, 800, 1.3);
+            }
+          }
+
+          for (let side = -1; side <= 1; side += 2) {
+            const steps = 34;
+            const loopId = side < 0 ? 801 : 802;
+            for (let i = 0; i <= steps; i++) {
+              const u = i / steps;
+              const ang = u * Math.PI * 2;
+              const loopX = side * (56 + 54 * Math.sin(ang * 0.5)) * Math.sin(u * Math.PI) * fScale;
+              const loopY = Math.sin(ang) * 34 * fScale + 4;
+              const loopZ = 16 + Math.cos(ang) * 14;
+              const sheen = 0.5 + 0.5 * Math.sin(ang);
+              const rr = Math.round(lerp(226, 255, sheen * 0.5));
+              const rg = Math.round(lerp(166, 228, sheen * 0.5));
+              const rb = Math.round(lerp(116, 184, sheen * 0.5));
+
+              for (let w = -2; w <= 2; w++) {
+                const wx = KNOT_X + loopX;
+                const wy = KNOT_Y + loopY + w * 5.0;
+                const wz = KNOT_Z + loopZ;
+                projectSub(wx, wy, wz, tmpP);
+                safeNormal(side * 0.32, w * 0.20, 0.88, tmpN);
+                plotSubDisk(tmpP[0], tmpP[1], tmpP[2], tmpN[0], tmpN[1], tmpN[2], rr, rg, rb, 0.98, 0.12, 5, loopId, 1.15);
+              }
+            }
+          }
+
+          for (let ti = 0; ti < RIBBON_TAILS.length; ti++) {
+            const tail = RIBBON_TAILS[ti];
+            const steps = 36;
+            const tLen = tail.len * fScale;
+            const tailId = 803 + ti;
+            for (let i = 0; i <= steps; i++) {
+              const u = i / steps;
+              const sway = Math.sin(t * tail.freq + tail.phase + u * 3.1) * 18.0 * u;
+              const wx = KNOT_X + tail.dx * u + sway;
+              const wy = KNOT_Y + 18.0 + u * tLen;
+              const wz = KNOT_Z + tail.zOff + Math.cos(u * 3.0 + tail.phase) * 12.0;
+
+              const halfW = 12.0 * (1 - u * 0.34);
+              const sheen = 0.5 + 0.5 * Math.sin(u * 6.0 + tail.phase);
+              const rr = Math.round(lerp(226, 255, sheen * 0.45));
+              const rg = Math.round(lerp(166, 228, sheen * 0.45));
+              const rb = Math.round(lerp(116, 184, sheen * 0.45));
+
+              for (let w = -2; w <= 2; w++) {
+                const v = w * 0.5;
+                projectSub(wx + v * halfW, wy, wz, tmpP);
+                safeNormal(v * 0.35, -0.14, 0.92, tmpN);
+                plotSubDisk(tmpP[0], tmpP[1], tmpP[2], tmpN[0], tmpN[1], tmpN[2], rr, rg, rb, 0.96, 0.10, 5, tailId, 1.1);
+              }
+            }
+          }
+        }
+
+        function resize() {
+          const viewW = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0, 360);
+          const viewH = Math.max(window.innerHeight || 0, document.documentElement.clientHeight || 0, 480);
+          const dpr   = Math.min(window.devicePixelRatio || 1, 2);
+
+          const aspect = BUF_W / BUF_H;
+          let cssH = viewH * 0.96;
+          let cssW = cssH * aspect;
+          if (cssW > viewW * 0.96) {
+            cssW = viewW * 0.96;
+            cssH = cssW / aspect;
+          }
+
+          mainCanvas.width  = Math.max(1, Math.floor(cssW * dpr));
+          mainCanvas.height = Math.max(1, Math.floor(cssH * dpr));
+          mainCanvas.style.width  = Math.floor(cssW) + 'px';
+          mainCanvas.style.height = Math.floor(cssH) + 'px';
+        }
+
+        function renderFrame(t) {
+          const isIntro  = t < 4.0;
+          const loopT    = isIntro ? 0 : ((t - 4.0) % 11.0);
+          const loopNorm = loopT / 11.0;
+
+          let dusk = 0;
+          if (!isIntro) {
+            if (loopNorm >= 0.28 && loopNorm < 0.56) {
+              dusk = smoothstep(0.28, 0.44, loopNorm);
+            } else if (loopNorm >= 0.56 && loopNorm < 0.78) {
+              dusk = 1 - smoothstep(0.56, 0.78, loopNorm);
+            }
+          }
+
+          const introBudGlow = isIntro ? (1 - smoothstep(0.6, 3.6, t)) * 0.62 : 0;
+
+          const greetAlpha = lerp(0.14, 1.0, smoothstep(1.6, 3.4, t));
+          const breathe = 0.88 + 0.12 * Math.sin(t * 1.45) + dusk * 0.20;
+          greetingEl.style.opacity = greetAlpha.toFixed(3);
+          greetingEl.style.filter =
+            `drop-shadow(0 0 ${(9 * breathe).toFixed(1)}px rgba(255, 218, 160, ${(0.70 * greetAlpha).toFixed(2)})) ` +
+            `drop-shadow(0 0 ${(20 * breathe).toFixed(1)}px rgba(230, 178, 124, ${(0.42 * greetAlpha).toFixed(2)}))`;
+
+          zBuf.fill(-1e9);
+          matBuf.fill(0);
+          idBuf.fill(0);
+
+          const sway   = Math.sin(t * 1.15);
+          const unfurl = isIntro ? smoothstep(0.0, 2.8, t) : 1.0;
+
+          for (let i = 0; i < FLOWERS.length; i++) {
+            const f = FLOWERS[i];
+            const rise = isIntro ? lerp(30.0, 0.0, springOut((t - f.delay) / 3.2)) : 0.0;
+            const sx = sway * 6.5 * (0.5 + (800 - f.y) / 600);
+            const bx = KNOT_X - (f.x - KNOT_X) * 0.34;
+            const by = 1268.0 + (i % 3) * 6.0;
+            const bz = -f.z * 0.25;
+            drawStem(
+              f.x + sx, f.y + rise + 10.0, f.z - 12.0,
+              KNOT_X + (f.x - KNOT_X) * 0.08, KNOT_Y, KNOT_Z - 6.0,
+              bx, by, bz,
+              26, 900 + i
+            );
+          }
+          for (let i = 0; i < EXTRA_STEMS.length; i++) {
+            const es = EXTRA_STEMS[i];
+            drawStem(es.tx, es.ty, es.tz, KNOT_X, KNOT_Y, KNOT_Z - 12.0, es.bx, es.by, es.bz, 22, 920 + i);
+          }
+
+          for (let i = 0; i < LEAVES.length; i++) {
+            drawLeaf(LEAVES[i], sway, unfurl, 940 + i);
+          }
+          for (let i = 0; i < FILLER_BLOSSOMS.length; i++) {
+            drawFillerBlossom(FILLER_BLOSSOMS[i], unfurl, dusk, 960 + i * 2);
+          }
+
+          for (let i = 0; i < FLOWERS.length; i++) {
+            const f = FLOWERS[i];
+            let openAmount;
+            let rise = 0;
+            if (isIntro) {
+              const p = springOut((t - f.delay) / 3.4);
+              openAmount = lerp(0.18, f.openW, p);
+              rise = lerp(30.0, 0.0, p);
+            } else {
+              openAmount = lerp(f.openW, f.openW * 0.56, dusk);
+            }
+            const sx = sway * 6.5 * (0.5 + (800 - f.y) / 600);
+            const sy = rise + Math.cos(t * 0.92 + i) * 2.8;
+            drawDaisy(f, openAmount, dusk, introBudGlow, sx, sy, i);
+          }
+
+          drawSatinRibbon(t, unfurl);
+
+          for (let cy = 0; cy < ROWS; cy++) {
+            const sy0 = cy * 2;
+            const sy1 = sy0 + 1;
+            const rowOff = cy * COLS;
+
+            for (let cx = 0; cx < COLS; cx++) {
+              const sx0 = cx * 2;
+              const sx1 = sx0 + 1;
+
+              const i0 = sy0 * SUB_W + sx0;
+              const i1 = sy0 * SUB_W + sx1;
+              const i2 = sy1 * SUB_W + sx0;
+              const i3 = sy1 * SUB_W + sx1;
+
+              const cIdx = rowOff + cx;
+              let cov = 0;
+              let bestIdx = -1;
+              let bestZ = -1e9;
+              let minZ  =  1e9;
+              let firstId = -1;
+              let mixedIds = false;
+
+              if (matBuf[i0] !== 0) {
+                cov++;
+                const z = zBuf[i0];
+                if (z > bestZ) { bestZ = z; bestIdx = i0; }
+                if (z < minZ)  minZ = z;
+                firstId = idBuf[i0];
+              }
+              if (matBuf[i1] !== 0) {
+                cov++;
+                const z = zBuf[i1];
+                if (z > bestZ) { bestZ = z; bestIdx = i1; }
+                if (z < minZ)  minZ = z;
+                if (firstId === -1) firstId = idBuf[i1];
+                else if (idBuf[i1] !== firstId) mixedIds = true;
+              }
+              if (matBuf[i2] !== 0) {
+                cov++;
+                const z = zBuf[i2];
+                if (z > bestZ) { bestZ = z; bestIdx = i2; }
+                if (z < minZ)  minZ = z;
+                if (firstId === -1) firstId = idBuf[i2];
+                else if (idBuf[i2] !== firstId) mixedIds = true;
+              }
+              if (matBuf[i3] !== 0) {
+                cov++;
+                const z = zBuf[i3];
+                if (z > bestZ) { bestZ = z; bestIdx = i3; }
+                if (z < minZ)  minZ = z;
+                if (firstId === -1) firstId = idBuf[i3];
+                else if (idBuf[i3] !== firstId) mixedIds = true;
+              }
+
+              cellCov[cIdx] = cov;
+              if (cov === 0) {
+                cellMat[cIdx] = 0;
+                cellZ[cIdx]   = -1e9;
+                cellId[cIdx]  = 0;
+                continue;
+              }
+
+              cellMat[cIdx]    = matBuf[bestIdx];
+              cellZ[cIdx]      = bestZ;
+              cellId[cIdx]     = idBuf[bestIdx];
+              cellNx[cIdx]     = nxBuf[bestIdx];
+              cellNy[cIdx]     = nyBuf[bestIdx];
+              cellNz[cIdx]     = nzBuf[bestIdx];
+              cellR[cIdx]      = rBuf[bestIdx] / 255;
+              cellG[cIdx]      = gBuf[bestIdx] / 255;
+              cellB[cIdx]      = bBuf[bestIdx] / 255;
+              cellAo[cIdx]     = aoBuf[bestIdx];
+              cellGlow[cIdx]   = glowBuf[bestIdx];
+              cellCrease[cIdx] = (mixedIds || (bestZ - minZ) > 2.2) ? 1.0 : 0.0;
+            }
+          }
+
+          asciiCtx.clearRect(0, 0, BUF_W, BUF_H);
+          brightCtx.fillStyle = '#000000';
+          brightCtx.fillRect(0, 0, BUF_W, BUF_H);
+
+          const fontStr = `700 ${CELL_H + 1}px "JetBrains Mono", Consolas, "Courier New", monospace`;
+          asciiCtx.font = fontStr;
+          asciiCtx.textAlign = 'center';
+          asciiCtx.textBaseline = 'middle';
+
+          brightCtx.font = fontStr;
+          brightCtx.textAlign = 'center';
+          brightCtx.textBaseline = 'middle';
+
+          const lightAngle = isIntro ? lerp(-0.85, 0.35, t / 4.0) : (0.35 + loopNorm * Math.PI * 2);
+          const lx = Math.sin(lightAngle) * 0.68;
+          const ly = -0.54 - Math.cos(lightAngle * 0.5) * 0.16;
+          const lz = 0.68;
+          const lInv = 1.0 / (Math.hypot(lx, ly, lz) || 1.0);
+          const kLx = lx * lInv, kLy = ly * lInv, kLz = lz * lInv;
+
+          const shDx = kLx * 1.45;
+          const shDy = kLy * 1.45;
+
+          const sunR = lerp(KEY_R, DUSK_R, dusk);
+          const sunG = lerp(KEY_G, DUSK_G, dusk);
+          const sunB = lerp(KEY_B, DUSK_B, dusk);
+
+          const ambWeight = lerp(0.30, 0.22, dusk);
+          const ambR = AMB_R * ambWeight;
+          const ambG = AMB_G * ambWeight;
+          const ambB = AMB_B * ambWeight;
+
+          const hx = kLx, hy = kLy, hz = kLz + 1.0;
+          const hInv = 1.0 / (Math.hypot(hx, hy, hz) || 1.0);
+          const nhx = hx * hInv, nhy = hy * hInv, nhz = hz * hInv;
+
+          let lastAsciiKey  = -1;
+          let lastBrightKey = -1;
+
+          for (let y = 0; y < ROWS; y++) {
+            const rowOff = y * COLS;
+            const py = y * CELL_H + CELL_H * 0.5;
+
+            for (let x = 0; x < COLS; x++) {
+              const idx = rowOff + x;
+              const mat = cellMat[idx];
+              if (mat === 0) continue;
+
+              const z   = cellZ[idx];
+              const nx  = cellNx[idx];
+              const ny  = cellNy[idx];
+              const nz  = cellNz[idx];
+              const oid = cellId[idx];
+              const cov = cellCov[idx];
+
+              let shadow = 1.0;
+              for (let s = 1; s <= 6; s++) {
+                const sx = Math.round(x + shDx * s);
+                const sy = Math.round(y + shDy * s);
+                if (sx >= 0 && sx < COLS && sy >= 0 && sy < ROWS) {
+                  const sIdx = sy * COLS + sx;
+                  if (cellMat[sIdx] !== 0 && cellZ[sIdx] > z + 12.0 * s) {
+                    shadow -= 0.085;
+                  }
+                }
+              }
+              if (shadow < 0.46) shadow = 0.46;
+
+              let isFrontEdge = cellCrease[idx] > 0.5 || cov < 4;
+              let creaseAO = 1.0;
+              if (x > 0 && x < COLS - 1 && y > 0 && y < ROWS - 1) {
+                const dL = cellZ[idx - 1] - z;
+                const dR = cellZ[idx + 1] - z;
+                const dU = cellZ[idx - COLS] - z;
+                const dD = cellZ[idx + COLS] - z;
+
+                const diffId =
+                  cellId[idx - 1] !== oid || cellId[idx + 1] !== oid ||
+                  cellId[idx - COLS] !== oid || cellId[idx + COLS] !== oid;
+
+                if (diffId || Math.abs(dL) > 2.2 || Math.abs(dR) > 2.2 || Math.abs(dU) > 2.2 || Math.abs(dD) > 2.2) {
+                  if (dL > 2.2 || dR > 2.2 || dU > 2.2 || dD > 2.2) {
+                    creaseAO = 0.64;
+                  } else {
+                    isFrontEdge = true;
+                  }
+                }
+              }
+
+              const covScale = cov === 4 ? 1.0 : (cov === 3 ? 0.92 : (cov === 2 ? 0.80 : 0.66));
+              const edgeBoost = (isFrontEdge && creaseAO > 0.9) ? EDGE_LIGHT : 1.0;
+              const ao = cellAo[idx] * creaseAO * covScale;
+
+              const ndotl = Math.max(0, nx * kLx + ny * kLy + nz * kLz);
+              const fillW = Math.max(0, -nx * 0.40 - ny * 0.24 + nz * 0.58) * 0.26;
+              const thin  = (mat === 1) ? 0.50 : ((mat === 4) ? 0.18 : 0.0);
+              const sss   = thin * (0.22 * (1 - ndotl) + 0.20 * dusk);
+
+              const ndoth = Math.max(0, nx * nhx + ny * nhy + nz * nhz);
+              const gloss = (mat === 5) ? 0.66 : ((mat === 1) ? 0.18 : 0.10);
+              const specPow = (mat === 5) ? 18 : 11;
+              const spec = Math.pow(ndoth, specPow) * gloss * shadow;
+
+              const glow = cellGlow[idx];
+              const diffTerm = ndotl * shadow * 0.94 + sss;
+
+              const litR = clamp01((cellR[idx] * (ambR + diffTerm * sunR + fillW * FILL_R + glow * 0.90) + spec * SPEC_R) * ao * edgeBoost);
+              const litG = clamp01((cellG[idx] * (ambG + diffTerm * sunG + fillW * FILL_G + glow * 0.72) + spec * SPEC_G) * ao * edgeBoost);
+              const litB = clamp01((cellB[idx] * (ambB + diffTerm * sunB + fillW * FILL_B + glow * 0.40) + spec * SPEC_B) * ao * edgeBoost);
+
+              const qr = quant6(litR);
+              const qg = quant6(litG);
+              const qb = quant6(litB);
+
+              const aKey = (qr << 16) | (qg << 8) | qb;
+              if (aKey !== lastAsciiKey) {
+                asciiCtx.fillStyle = getRgbStr(qr, qg, qb);
+                lastAsciiKey = aKey;
+              }
+
+              let ch;
+              if (isFrontEdge) {
+                ch = EDGE_CHARS[(x * 7 + y * 13) % EDGE_LEN];
+              } else {
+                const str = MAT_STRINGS[mat];
+                ch = str[(x + y * 3) % str.length];
+              }
+
+              const px = x * CELL_W + CELL_W * 0.5;
+              asciiCtx.fillText(ch, px, py);
+
+              const luma = 0.299 * litR + 0.587 * litG + 0.114 * litB + glow * 0.24;
+              if (luma > 0.48) {
+                const knee = smoothstep(0.48, 0.92, luma);
+                const br = quant6(litR * knee * 1.00);
+                const bg = quant6(litG * knee * 0.86);
+                const bb = quant6(litB * knee * 0.64);
+                const bKey = (br << 16) | (bg << 8) | bb;
+                if (bKey !== lastBrightKey) {
+                  brightCtx.fillStyle = getRgbStr(br, bg, bb);
+                  lastBrightKey = bKey;
+                }
+                brightCtx.fillText(ch, px, py);
+              }
+            }
+          }
+
+          for (let i = 0; i < MOTES.length; i++) {
+            const m = MOTES[i];
+            const my = WORLD_CY - 490 + ((m.y - (WORLD_CY - 490) - t * m.speed) % 980 + 980) % 980;
+            const mx = m.x + Math.sin(t * 0.9 + m.phase) * m.amp;
+            projectSub(mx, my, m.z, tmpP);
+            const sx = (tmpP[0] * 0.5) * CELL_W;
+            const sy = (tmpP[1] * 0.5) * CELL_H;
+            if (sx < 0 || sx > BUF_W || sy < 0 || sy > BUF_H) continue;
+
+            const tw = 0.45 + 0.55 * Math.sin(t * 2.2 + m.phase);
+            const alpha = (0.34 + 0.44 * tw) * (0.85 + 0.25 * dusk);
+            const dotStyle = `rgba(255, 224, 152, ${alpha.toFixed(2)})`;
+            asciiCtx.fillStyle = dotStyle;
+            asciiCtx.fillText('·', sx, sy);
+            brightCtx.fillStyle = dotStyle;
+            brightCtx.fillText('·', sx, sy);
+          }
+
+          bloom1Ctx.imageSmoothingEnabled = true;
+          bloom1Ctx.imageSmoothingQuality = 'high';
+          bloom1Ctx.drawImage(brightCanvas, 0, 0, bloom1.width, bloom1.height);
+
+          bloom2Ctx.imageSmoothingEnabled = true;
+          bloom2Ctx.imageSmoothingQuality = 'high';
+          bloom2Ctx.drawImage(bloom1, 0, 0, bloom2.width, bloom2.height);
+
+          bloom3Ctx.imageSmoothingEnabled = true;
+          bloom3Ctx.imageSmoothingQuality = 'high';
+          bloom3Ctx.drawImage(bloom2, 0, 0, bloom3.width, bloom3.height);
+
+          const pw = mainCanvas.width;
+          const ph = mainCanvas.height;
+
+          mainCtx.globalCompositeOperation = 'source-over';
+          mainCtx.globalAlpha = 1.0;
+          mainCtx.fillStyle = '#000000';
+          mainCtx.fillRect(0, 0, pw, ph);
+
+          mainCtx.imageSmoothingEnabled = true;
+          mainCtx.imageSmoothingQuality = 'high';
+
+          const gScale = GLOW_INTENSITY * 0.5;
+          mainCtx.globalCompositeOperation = 'lighter';
+
+          mainCtx.globalAlpha = 0.55 * gScale;
+          mainCtx.drawImage(bloom1, 0, 0, pw, ph);
+
+          mainCtx.globalAlpha = 0.62 * gScale;
+          mainCtx.drawImage(bloom2, 0, 0, pw, ph);
+
+          mainCtx.globalAlpha = 0.52 * gScale;
+          mainCtx.drawImage(bloom3, 0, 0, pw, ph);
+
+          mainCtx.globalCompositeOperation = 'source-over';
+          mainCtx.globalAlpha = 1.0;
+          mainCtx.drawImage(asciiCanvas, 0, 0, pw, ph);
+
+          mainCtx.globalCompositeOperation = 'lighter';
+          mainCtx.globalAlpha = 0.35 * gScale;
+          mainCtx.drawImage(bloom2, 0, 0, pw, ph);
+
+          mainCtx.globalCompositeOperation = 'source-over';
+          mainCtx.globalAlpha = 1.0;
+        }
+
+        window.addEventListener('resize', resize);
+
+        resize();
+        let animTime = 0.0;
+        let lastNow  = 0;
+
+        renderFrame(0.0);
+
+        function tick(now) {
+          if (!lastNow) lastNow = now;
+          const dt = Math.min(0.05, Math.max(0, (now - lastNow) / 1000));
+          lastNow = now;
+
+          animTime += dt;
+          if (animTime >= 15.0) {
+            animTime = 4.0 + ((animTime - 4.0) % 11.0);
+          }
+
+          renderFrame(animTime);
+          requestAnimationFrame(tick);
+        }
+
+        requestAnimationFrame(tick);
+      }
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+      } else {
+        init();
+      }
+    })();
+  </script>
+</body>
+</html>
